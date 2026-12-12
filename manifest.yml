@@ -15,7 +15,7 @@ modules:
       resolver:
         function: resolver
       title: TicketBuddy
-      icon: https://wac-cdn.atlassian.com/assets/img/favicons/atlassian/favicon.png
+      icon: https://raw.githubusercontent.com/umeshSinghVerma/TicketBuddy/refs/heads/master/src/resources/logo.png
       render: native
   # Bonus modules — added later, one at a time, as we need them:
   # rovo:agent + action   → needs an `app.rovo` metadata block
