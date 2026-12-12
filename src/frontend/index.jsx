@@ -354,7 +354,7 @@ const App = () => {
       <Box padding="space.100">
         <Stack space="space.100">
           <Inline space="space.050">
-            <Image src="https://wac-cdn.atlassian.com/assets/img/favicons/atlassian/favicon.png" size="small" />
+            <Image src="https://raw.githubusercontent.com/umeshSinghVerma/TicketBuddy/refs/heads/master/src/resources/ticket_buddy_logo.png" size="small" />
             <Heading size="medium">TicketBuddy</Heading>
           </Inline>
           <SectionMessage appearance="warning" title="No issue context">
@@ -371,7 +371,7 @@ const App = () => {
       <Box padding="space.100">
         <Stack space="space.100">
           <Inline space="space.050">
-            <Image src="https://wac-cdn.atlassian.com/assets/img/favicons/atlassian/favicon.png" size="small" />
+            <Image src="https://raw.githubusercontent.com/umeshSinghVerma/TicketBuddy/refs/heads/master/src/resources/ticket_buddy_logo.png" size="small" />
             <Heading size="medium">TicketBuddy</Heading>
             <Badge appearance="added">Loading…</Badge>
           </Inline>
@@ -394,7 +394,7 @@ const App = () => {
       {/* Repo URL header (shared) */}
       <Stack space="space.050">
         <Inline space="space.050">
-          <Image src="https://wac-cdn.atlassian.com/assets/img/favicons/atlassian/favicon.png" size="small" />
+          <Image src="https://raw.githubusercontent.com/umeshSinghVerma/TicketBuddy/refs/heads/master/src/resources/ticket_buddy_logo.png" size="small" />
           <Heading size="medium">TicketBuddy</Heading>
           <Badge appearance="added">AI-powered onboarding</Badge>
         </Inline>
