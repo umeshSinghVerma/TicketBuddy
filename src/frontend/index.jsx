@@ -20,6 +20,7 @@ import ForgeReconciler, {
   Spinner,
   CodeBlock,
   Link,
+  Image,
 } from '@forge/react';
 import { invoke, rovo } from '@forge/bridge';
 import { useProductContext } from '@forge/react';
@@ -351,9 +352,15 @@ const App = () => {
   if (!issueKey) {
     return (
       <Box padding="space.100">
-        <SectionMessage appearance="warning" title="No issue context">
-          <Text>TicketBuddy needs to run inside a Jira issue panel. Open any Jira issue to get started.</Text>
-        </SectionMessage>
+        <Stack space="space.100">
+          <Inline space="space.050">
+            <Image src="https://raw.githubusercontent.com/umeshSinghVerma/TicketBuddy/refs/heads/master/src/resources/logo.png?v=2" size="small" />
+            <Heading size="medium">TicketBuddy</Heading>
+          </Inline>
+          <SectionMessage appearance="warning" title="No issue context">
+            <Text>TicketBuddy needs to run inside a Jira issue panel. Open any Jira issue to get started.</Text>
+          </SectionMessage>
+        </Stack>
       </Box>
     );
   }
@@ -364,6 +371,7 @@ const App = () => {
       <Box padding="space.100">
         <Stack space="space.100">
           <Inline space="space.050">
+            <Image src="https://raw.githubusercontent.com/umeshSinghVerma/TicketBuddy/refs/heads/master/src/resources/logo.png?v=2" size="small" />
             <Heading size="medium">TicketBuddy</Heading>
             <Badge appearance="added">Loading…</Badge>
           </Inline>
@@ -386,6 +394,7 @@ const App = () => {
       {/* Repo URL header (shared) */}
       <Stack space="space.050">
         <Inline space="space.050">
+          <Image src="https://raw.githubusercontent.com/umeshSinghVerma/TicketBuddy/refs/heads/master/src/resources/logo.png?v=2" size="small" />
           <Heading size="medium">TicketBuddy</Heading>
           <Badge appearance="added">AI-powered onboarding</Badge>
         </Inline>
