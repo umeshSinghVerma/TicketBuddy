@@ -34,3 +34,6 @@ forge-*.log
 # Temporary files
 *.tmp
 *.temp
+
+# Forge tunnel output
+.forge/tunnel-output/
