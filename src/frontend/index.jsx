@@ -23,6 +23,7 @@ import ForgeReconciler, {
   Image,
   Icon,
   HelperMessage,
+  xcss,
 } from '@forge/react';
 import { invoke, rovo } from '@forge/bridge';
 import { useProductContext } from '@forge/react';
@@ -128,6 +129,42 @@ const defaultTab2 = {
 };
 
 // ---------------------------------------------------------------------------
+// xcss style for empty-state card (module-level, not inline)
+// ---------------------------------------------------------------------------
+const emptyStateCardStyles = xcss({
+  borderColor: 'color.border',
+  borderStyle: 'dashed',
+  borderWidth: 'border.width',
+  borderRadius: 'radius.xlarge',
+  padding: 'space.400',
+  width: '100%',
+  boxSizing: 'border-box',
+  alignSelf: 'stretch',
+});
+
+// ---------------------------------------------------------------------------
+// Full-width Box helper for Forge UI Kit (style={{width:'100%'}} is ignored on Box)
+// ---------------------------------------------------------------------------
+const fullWidthBoxStyles = xcss({
+  width: '100%',
+  boxSizing: 'border-box',
+});
+
+// ---------------------------------------------------------------------------
+// xcss style for dashed dropzone upload cards (Tab 2)
+// ---------------------------------------------------------------------------
+const dropzoneStyles = xcss({
+  borderStyle: 'dashed',
+  borderWidth: 'border.width',
+  borderColor: 'color.border',
+  borderRadius: 'border.radius',
+  backgroundColor: 'color.background.neutral.subtle',
+  padding: 'space.250',
+  width: '100%',
+  alignSelf: 'stretch',
+});
+
+// ---------------------------------------------------------------------------
 // Main Panel
 // ---------------------------------------------------------------------------
 
@@ -156,11 +193,13 @@ const App = () => {
   const [initError, setInitError] = useState('');
   const [isInitializing, setIsInitializing] = useState(true);
 
-  // ---- Tab 2 upload state ----
-  const [meetingText, setMeetingText] = useState('');
-  const [slackText, setSlackText] = useState('');
-  const [meetingFileName, setMeetingFileName] = useState('');
-  const [slackFileName, setSlackFileName] = useState('');
+  // ---- Tab 2 upload state (support multiple files per side) ----
+  const [meetingFiles, setMeetingFiles] = useState([]); // array of { name, text }
+  const [slackFiles, setSlackFiles] = useState([]);     // array of { name, text }
+
+  // Derived combined text for analysis
+  const meetingText = meetingFiles.map(f => f.text).join('\n\n---\n\n');
+  const slackText = slackFiles.map(f => f.text).join('\n\n---\n\n');
 
   // ---- Load saved analysis + ticket context on mount (non-blocking) ----
   useEffect(() => {
@@ -254,27 +293,31 @@ const App = () => {
 
   // ---- Tab 1: Simplify Ticket ----
   const handleSimplify = () => {
-    if (!repoUrl.trim()) {
-      setError({ ...error, tab1: 'Please enter or detect the GitHub repo URL first.' });
-      return;
-    }
-    runAnalyze({ repoUrl }, 'tab1');
+    // Fast path: analyze ONLY the Jira ticket (summary + description) for Tab 1
+    // No GitHub fetching, no meeting/slack - just the ticket itself
+    runAnalyze({ repoUrl: repoUrl.trim() || undefined, mode: 'tab1' }, 'tab1');
   };
 
 
   // ---- Tab 2: Preparation ----
   const onMeetingChange = (files) => {
-    const f = files?.[0];
-    if (!f) return;
-    setMeetingFileName(f.name);
-    setMeetingText(decodeFileData(f.data));
+    const newFiles = toArray(files).map(f => ({ name: f.name, text: decodeFileData(f.data) }));
+    if (newFiles.length === 0) return;
+    setMeetingFiles(prev => [...prev, ...newFiles]);
   };
 
   const onSlackChange = (files) => {
-    const f = files?.[0];
-    if (!f) return;
-    setSlackFileName(f.name);
-    setSlackText(decodeFileData(f.data));
+    const newFiles = toArray(files).map(f => ({ name: f.name, text: decodeFileData(f.data) }));
+    if (newFiles.length === 0) return;
+    setSlackFiles(prev => [...prev, ...newFiles]);
+  };
+
+  const removeMeetingFile = (index) => {
+    setMeetingFiles(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const removeSlackFile = (index) => {
+    setSlackFiles(prev => prev.filter((_, i) => i !== index));
   };
 
   const loadBookReadsSample = async () => {
@@ -282,10 +325,8 @@ const App = () => {
     try {
       const { bookReadsSample } = await import('../sampleData/bookReadsSample.js');
       setRepoUrl(bookReadsSample.repoUrl);
-      setMeetingText(bookReadsSample.meetingTranscript);
-      setSlackText(bookReadsSample.slackMessages);
-      setMeetingFileName('meeting-transcript.txt (sample)');
-      setSlackFileName('slack-messages.txt (sample)');
+      setMeetingFiles([{ name: 'meeting-transcript.txt (sample)', text: bookReadsSample.meetingTranscript }]);
+      setSlackFiles([{ name: 'slack-messages.txt (sample)', text: bookReadsSample.slackMessages }]);
       // Auto-run analyze so 1-click demo works
       await runAnalyze(
         {
@@ -383,54 +424,40 @@ const App = () => {
   }
 
   return (
-    <Box padding="space.100">
+    <Box padding="space.100" xcss={fullWidthBoxStyles}>
       {initError && (
         <SectionMessage appearance="error" title="Initialization error">
           <Text>{initError}</Text>
         </SectionMessage>
       )}
 
-      {/* Repo URL header (shared) */}
-      <Stack space="space.200">
-        <Stack space="space.150">
-          <Inline space="space.100" alignBlock="center" alignInline="start">
-            <Box style={{ width: 26, height: 26, flexShrink: 0 }}>
-              <Image
-                src="https://github.com/umeshSinghVerma/TicketBuddy/blob/master/src/resources/logo.png?raw=true"
-                alt="TicketBuddy"
-                width={26}
-                height={26}
-              />
-            </Box>
-            <Heading size="medium">TicketBuddy</Heading>
-            <Badge appearance="added">AI-powered onboarding</Badge>
-          </Inline>
-          <Stack space="space.025">
-            <Textfield
-              label="GitHub repository"
-              placeholder="https://github.com/owner/repo — auto-detected from ticket links"
-              value={repoUrl}
-              onChange={(e) => setRepoUrl(e.target.value)}
-              isRequired
-              elemBeforeInput={
-                <Inline space="space.100" alignBlock="center">
-                  <Box paddingInlineStart="space.100">
-                    <Image
-                      src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%2324292f'><path d='M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z'/></svg>"
-                      alt="GitHub"
-                      width={16}
-                      height={16}
-                    />
-                  </Box>
-                </Inline>
-              }
-            />
-            <HelperMessage>
-              Detected from the ticket&apos;s remote links/description. Edit if needed.
-            </HelperMessage>
-          </Stack>
-        </Stack>
+      {/* Repo URL input (shared) */}
+      <Stack space="space.025" alignInline="stretch">
+        <Textfield
+          label="GitHub repository"
+          placeholder="https://github.com/owner/repo — auto-detected from ticket links"
+          value={repoUrl}
+          onChange={(e) => setRepoUrl(e.target.value)}
+          isRequired
+          elemBeforeInput={
+            <Inline space="space.100" alignBlock="center">
+              <Box paddingInlineStart="space.100">
+                <Image
+                  src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%2324292f'><path d='M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z'/></svg>"
+                  alt="GitHub"
+                  width={16}
+                  height={16}
+                />
+              </Box>
+            </Inline>
+          }
+        />
+        <HelperMessage>
+          Detected from the ticket&apos;s remote links/description. Edit if needed.
+        </HelperMessage>
+      </Stack>
 
+      <Box paddingBlockStart="space.150" xcss={fullWidthBoxStyles}>
         <Tabs defaultSelectedTab="tab1" appearance="fitted">
         <TabList>
           <Tab id="tab1">Simplify Ticket</Tab>
@@ -439,81 +466,149 @@ const App = () => {
 
         {/* ============================ TAB 1 ============================ */}
         <TabPanel id="tab1">
-          {error.tab1 && (
-            <SectionMessage appearance="error" title="Error">
-              <Text>{error.tab1}</Text>
-            </SectionMessage>
-          )}
+          {/* Full-width wrapper inside TabPanel so empty-state card stretches */}
+          <Box xcss={fullWidthBoxStyles}>
+            {error.tab1 && (
+              <SectionMessage appearance="error" title="Error">
+                <Text>{error.tab1}</Text>
+              </SectionMessage>
+            )}
 
-          {/* Vertical spacer + content with clear gaps */}
-          <Stack space="space.100">
+            {/* Vertical spacer + content with clear gaps - stretch to full panel width */}
+            <Stack space="space.100" alignInline="stretch">
             {/* Clean layout spacer for breathing room below tab underline */}
             <Box paddingBlock="space.050" />
 
-            <Button
-              appearance="primary"
-              onClick={handleSimplify}
-              isLoading={loading.tab1}
-              isDisabled={loading.tab1 || !repoUrl.trim()}
-            >
-              {loading.tab1 ? 'Analyzing…' : 'Simplify ticket'}
-            </Button>
-
-            {/* Tab 1 content - clear vertical gaps between sections */}
-            <Stack space="space.250">
-              <Stack space="space.050">
-                <Heading size="small">What&apos;s this ticket about?</Heading>
-                <Inline space="space.050">
-                  <Text weight="bold">Summary:</Text>
-                  <Text>{tab1Analysis?.plainEnglishSummary || '—'}</Text>
-                </Inline>
-                <Inline space="space.050">
-                  <Text weight="bold">Analogy:</Text>
-                  <Text>{tab1Analysis?.everydayAnalogy || '—'}</Text>
+            {/* Show loading indicator while analyzing */}
+            {loading.tab1 && (
+              <Stack space="space.100" style={{ marginBlockStart: 'space.100' }} alignInline="stretch">
+                <Inline space="space.100" alignBlock="center">
+                  <Spinner size="small" />
+                  <Text size="small" color="subtle">Analyzing ticket with Atlassian AI…</Text>
                 </Inline>
               </Stack>
+            )}
 
-              <Stack space="space.050">
-                <Heading size="small">Codebase map</Heading>
-                {tab1Analysis?.codebaseMap?.length ? (
-                  <Stack space="space.050">
-                    {safeMap(tab1Analysis.codebaseMap, (c, i) => (
-                      <Inline key={i} space="space.050">
-                        <Text weight="bold">{c?.path || ''}</Text>
-                        <Text size="small" color="subtle"> — {c?.oneLiner || ''}</Text>
-                      </Inline>
-                    ))}
-                  </Stack>
-                ) : (
-                  <SectionMessage appearance="info">
-                    <Text>No codebase map available yet.</Text>
-                  </SectionMessage>
-                )}
-              </Stack>
+            {/* Initial empty state: dashed card with Simplify ticket button */}
+            {!loading.tab1 && !(
+              tab1Analysis?.plainEnglishSummary ||
+              tab1Analysis?.everydayAnalogy ||
+              (tab1Analysis?.codebaseMap?.length ?? 0) > 0 ||
+              (tab1Analysis?.steps?.length ?? 0) > 0
+            ) && (
+              <Box xcss={emptyStateCardStyles}>
+                <Stack space="space.150" alignInline="center">
+                  <Inline space="space.100" alignBlock="center">
+                    {/* Subtle accent icon badge (24x24px, soft teal/blue tint with sparkle) */}
+                    <Box
+                      style={{
+                        width: 24,
+                        height: 24,
+                        borderRadius: '50%',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: 'var(--ds-background-accent-blue-subtlest, #E8F4FD)',
+                      }}
+                    >
+                      <Image
+                        src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%230052CC' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polygon points='12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2'/></svg>"
+                        alt=""
+                        width={14}
+                        height={14}
+                      />
+                    </Box>
+                    <Button
+                      appearance="default"
+                      onClick={handleSimplify}
+                      isDisabled={loading.tab1}
+                    >
+                      Simplify ticket
+                    </Button>
+                  </Inline>
+                  <Text size="small" color="subtle" align="center">
+                    Get a plain-English summary, relevant repo files, and a step-by-step implementation checklist.
+                  </Text>
+                </Stack>
+              </Box>
+            )}
 
-              <Stack space="space.050">
-                <Heading size="small">Step-by-step checklist</Heading>
-                {tab1Analysis?.steps?.length ? (
-                  <Stack space="space.050">
-                    {safeMap(tab1Analysis.steps, (s, i) => (
-                      <Box key={i} padding="space.050" style={{ borderLeft: '2px solid var(--ds-border-focused, #0052cc)' }}>
-                        <Inline space="space.050">
-                          <Text weight="bold">{s?.stepNumber || i + 1}. {s?.title || 'Untitled step'}</Text>
+            {/* Show generated content after analysis completes (has data) and not loading */}
+            {(
+              tab1Analysis?.plainEnglishSummary ||
+              tab1Analysis?.everydayAnalogy ||
+              (tab1Analysis?.codebaseMap?.length ?? 0) > 0 ||
+              (tab1Analysis?.steps?.length ?? 0) > 0
+            ) && !loading.tab1 && (
+              <Stack space="space.250" style={{ marginBlockStart: 'space.100' }} alignInline="stretch">
+                {/* Re-analyze action button at top of results */}
+                <Stack space="space.100" alignInline="center">
+                  <Inline space="space.100" alignBlock="center">
+                    <Button
+                      appearance="secondary"
+                      onClick={handleSimplify}
+                      isDisabled={loading.tab1}
+                    >
+                      Re-analyze ticket
+                    </Button>
+                  </Inline>
+                </Stack>
+
+                <Stack space="space.050">
+                  <Heading size="small">What&apos;s this ticket about?</Heading>
+                  <Inline space="space.050">
+                    <Text weight="bold">Summary:</Text>
+                    <Text>{tab1Analysis?.plainEnglishSummary || '—'}</Text>
+                  </Inline>
+                  <Inline space="space.050">
+                    <Text weight="bold">Analogy:</Text>
+                    <Text>{tab1Analysis?.everydayAnalogy || '—'}</Text>
+                  </Inline>
+                </Stack>
+
+                <Stack space="space.050">
+                  <Heading size="small">Codebase map</Heading>
+                  {tab1Analysis?.codebaseMap?.length ? (
+                    <Stack space="space.050">
+                      {safeMap(tab1Analysis.codebaseMap, (c, i) => (
+                        <Inline key={i} space="space.050">
+                          <Text weight="bold">{c?.path || ''}</Text>
+                          <Text size="small" color="subtle"> — {c?.oneLiner || ''}</Text>
                         </Inline>
-                        <Text size="small" color="subtle">{s?.filePath || '-'}</Text>
-                        <Text size="small">{s?.explanation || '-'}</Text>
-                        <Text size="small" color="subtle">Hint: {s?.codeHint || '-'}</Text>
-                      </Box>
-                    ))}
-                  </Stack>
-                ) : (
-                  <SectionMessage appearance="info">
-                    <Text>No steps generated.</Text>
-                  </SectionMessage>
-                )}
+                      ))}
+                    </Stack>
+                  ) : (
+                    <SectionMessage appearance="info">
+                      <Text>No codebase map available.</Text>
+                    </SectionMessage>
+                  )}
+                </Stack>
+
+                <Stack space="space.050">
+                  <Heading size="small">Step-by-step checklist</Heading>
+                  {tab1Analysis?.steps?.length ? (
+                    <Stack space="space.050">
+                      {safeMap(tab1Analysis.steps, (s, i) => (
+                        <Box key={i} padding="space.050" style={{ borderLeft: '2px solid var(--ds-border-focused, #0052cc)' }}>
+                          <Inline space="space.050">
+                            <Text weight="bold">{s?.stepNumber && s?.stepNumber > 0 ? s?.stepNumber : i + 1}. {s?.title || 'Untitled step'}</Text>
+                          </Inline>
+                          <Text size="small" color="subtle">{s?.filePath || '-'}</Text>
+                          <Text size="small">{s?.explanation || '-'}</Text>
+                          <Text size="small" color="subtle">Hint: {s?.codeHint || '-'}</Text>
+                        </Box>
+                      ))}
+                    </Stack>
+                  ) : (
+                    <SectionMessage appearance="info">
+                      <Text>No steps generated.</Text>
+                    </SectionMessage>
+                  )}
+                </Stack>
               </Stack>
-            </Stack>
+            )}
           </Stack>
+          </Box>
         </TabPanel>
 
         {/* ============================ TAB 2 ============================ */}
@@ -529,127 +624,125 @@ const App = () => {
             {/* Clean layout spacer for breathing room below tab underline */}
             <Box paddingBlock="space.050" />
 
-            {/* Upload row: left = Teams + Meeting, right = Slack + Slack — flush ends via flex */}
-            <Box
-              xcss={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                width: '100%',
-                gap: 'space.300',
-              }}
-            >
-              {/* Left Group: Microsoft Teams Icon + Meeting Transcript FilePicker */}
-              <Box
-                xcss={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 'space.150',
-                }}
-              >
-                <Box style={{ width: 24, height: 24, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <Image
-                    src="https://github.com/umeshSinghVerma/TicketBuddy/blob/master/src/resources/teams.svg?raw=true"
-                    alt="Microsoft Teams"
-                    width={24}
-                    height={24}
-                  />
-                </Box>
-                <Box width="100%" style={{ minWidth: 0 }}>
-                  <FilePicker
-                    onChange={onMeetingChange}
-                    accept={['text/plain']}
-                    description="Drop Meeting transcript to attach"
-                  />
-                </Box>
-              </Box>
-
-              {/* Right Group: Slack Icon + Slack Messages FilePicker */}
-              <Box
-                xcss={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 'space.150',
-                  marginLeft: 'auto',
-                }}
-              >
-                <Box style={{ width: 24, height: 24, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <Image
-                    src="https://github.com/umeshSinghVerma/TicketBuddy/blob/master/src/resources/slack.svg?raw=true"
-                    alt="Slack"
-                    width={24}
-                    height={24}
-                  />
-                </Box>
-                <Box width="100%" style={{ minWidth: 0 }}>
-                  <FilePicker
-                    onChange={onSlackChange}
-                    accept={['text/plain']}
-                    description="Drop Slack conversation to attach"
-                  />
-                </Box>
-              </Box>
-            </Box>
-
-            {/* Compact loaded-file preview card (Meeting) */}
-            {meetingFileName || meetingText ? (
-              <Box
-                padding="space.100"
-                borderColor="color.border"
-                borderWidth="border.width"
-                borderRadius="border.radius"
-                backgroundColor="color.background.subtlest"
-              >
-                <Inline space="space.100" alignBlock="center">
-                  <Icon glyph="document" size="medium" label="Transcript" />
-                  <Stack space="space.025" style={{ flex: 1, minWidth: 0 }}>
-                    <Text weight="bold" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {meetingFileName || 'meeting-transcript.txt (sample)'}
-                    </Text>
-                    {meetingText && (
-                      <Text size="small" color="subtle" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {meetingText.slice(0, 120)}{meetingText.length > 120 ? '…' : ''}
-                      </Text>
-                    )}
-                  </Stack>
-                </Inline>
-                {meetingText && (
-                  <Text size="xsmall" color="subtle" marginBlockStart="space.050">
-                    Click to edit or paste your own text
-                  </Text>
-                )}
-              </Box>
-            ) : null}
-
-            {/* Compact loaded-file preview card (Slack) */}
-            {slackFileName || slackText ? (
-                <Box
-                  padding="space.100"
-                  borderColor="color.border"
-                  borderWidth="border.width"
-                  borderRadius="border.radius"
-                  backgroundColor="color.background.subtlest"
-                >
-                  <Inline space="space.100" alignBlock="center">
-                    <Icon glyph="document" size="medium" label="Slack" />
-                    <Stack space="space.025" style={{ flex: 1, minWidth: 0 }}>
-                      <Text weight="bold" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {slackFileName || 'slack-messages.txt (sample)'}
-                      </Text>
-                      {slackText && (
-                        <Text size="small" color="subtle" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {slackText.slice(0, 120)}{slackText.length > 120 ? '…' : ''}
-                        </Text>
+            {/* Upload row: Teams logo + box on far left, Slack logo + box on far right — single horizontal line with wide gap */}
+            <Box width="100%">
+              <Inline alignBlock="start" spread="space-between" shouldWrap={false}>
+                {/* Left Group: Microsoft Teams Logo (fixed top) + Meeting transcript FilePicker + chips */}
+                <Stack space="space.050" style={{ flexShrink: 0 }}>
+                  <Inline space="space.150" alignBlock="start" shouldWrap={false}>
+                    {/* Logo anchored at top with top padding to vertically center against FilePicker box */}
+                    <Box
+                      style={{ width: 32, height: 32, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                      paddingBlockStart="space.150"
+                      paddingBlockEnd="space.250"
+                    >
+                      <Image
+                        src="https://github.com/umeshSinghVerma/TicketBuddy/blob/master/src/resources/teams.svg?raw=true"
+                        alt="Microsoft Teams"
+                        width={32}
+                        height={32}
+                      />
+                    </Box>
+                    {/* FilePicker + chips in a separate Stack that grows downward independently */}
+                    <Stack space="space.025" alignBlock="start">
+                      <FilePicker
+                        onChange={onMeetingChange}
+                        accept={['text/plain']}
+                        description="Drop Meeting transcript for reference"
+                      />
+                      {/* Meeting transcript file chips — aligned with FilePicker left edge */}
+                      {meetingFiles.length > 0 && (
+                        <Stack space="space.025">
+                          {meetingFiles.map((file, idx) => (
+                            <Inline key={idx} space="space.050" alignBlock="center" shouldWrap={false}>
+                              <Text
+                                size="small"
+                                color="subtle"
+                                style={{
+                                  maxWidth: '160px',
+                                  whiteSpace: 'nowrap',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                }}
+                              >
+                                {file.name}
+                              </Text>
+                              <Button
+                                appearance="subtle"
+                                spacing="compact"
+                                onClick={() => removeMeetingFile(idx)}
+                                aria-label={`Remove ${file.name}`}
+                              >
+                                ×
+                              </Button>
+                            </Inline>
+                          ))}
+                        </Stack>
                       )}
                     </Stack>
                   </Inline>
-                  {slackText && (
-                      <Text size="xsmall" color="subtle" marginBlockStart="space.050">
-                        Click to edit or paste your own text
-                      </Text>
-                    )}
-                  </Box>
-                ) : null}
+                </Stack>
+
+                {/* Spacer: wide horizontal gap between the two groups */}
+                <Box paddingInline="space.400" />
+
+                {/* Right Group: Slack Logo (fixed top) + Slack messages FilePicker + chips */}
+                <Stack space="space.050" style={{ flexShrink: 0 }}>
+                  <Inline space="space.150" alignBlock="start" shouldWrap={false}>
+                    {/* Logo anchored at top with top padding to vertically center against FilePicker box */}
+                    <Box
+                      style={{ width: 32, height: 32, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                      paddingBlockStart="space.150"
+                      paddingBlockEnd="space.250"
+                    >
+                      <Image
+                        src="https://github.com/umeshSinghVerma/TicketBuddy/blob/master/src/resources/slack.svg?raw=true"
+                        alt="Slack"
+                        width={32}
+                        height={32}
+                      />
+                    </Box>
+                    {/* FilePicker + chips in a separate Stack that grows downward independently */}
+                    <Stack space="space.025" alignBlock="start">
+                      <FilePicker
+                        onChange={onSlackChange}
+                        accept={['text/plain']}
+                        description="Drop Slack conversation for reference"
+                      />
+                      {/* Slack messages file chips — aligned with FilePicker left edge */}
+                      {slackFiles.length > 0 && (
+                        <Stack space="space.025">
+                          {slackFiles.map((file, idx) => (
+                            <Inline key={idx} space="space.050" alignBlock="center" shouldWrap={false}>
+                              <Text
+                                size="small"
+                                color="subtle"
+                                style={{
+                                  maxWidth: '160px',
+                                  whiteSpace: 'nowrap',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                }}
+                              >
+                                {file.name}
+                              </Text>
+                              <Button
+                                appearance="subtle"
+                                spacing="compact"
+                                onClick={() => removeSlackFile(idx)}
+                                aria-label={`Remove ${file.name}`}
+                              >
+                                ×
+                              </Button>
+                            </Inline>
+                          ))}
+                        </Stack>
+                      )}
+                    </Stack>
+                  </Inline>
+                </Stack>
+              </Inline>
+            </Box>
 
             {/* Action row with generous top/bottom spacing */}
             <Box paddingBlockStart="space.200" paddingBlockEnd="space.200">
@@ -663,67 +756,91 @@ const App = () => {
               </Inline>
             </Box>
 
-            {/* Results - always render since we have safe defaults */}
-            <Stack space="space.300">
-              <Stack space="space.050">
-                <Heading size="small">Meeting story</Heading>
-                {tab2Analysis?.meetingStory?.length ? (
-                  <Stack space="space.050">
-                    {safeMap(tab2Analysis.meetingStory, (m, i) => (
-                      <Box key={i} padding="space.050" style={{ borderLeft: '2px solid var(--ds-border-focused, #0052cc)' }}>
-                        <Text weight="bold">{m?.who || 'Unknown'}</Text>
-                        <Text size="small">{m?.whatHappened || ''}</Text>
-                        <Text size="small" color="subtle">{m?.whyItMatters || ''}</Text>
-                      </Box>
-                    ))}
-                  </Stack>
-                ) : (
-                  <SectionMessage appearance="info">
-                    <Text>No meeting story extracted.</Text>
-                  </SectionMessage>
-                )}
+            {/* Show loading indicator while analyzing */}
+            {loading.tab2 && (
+              <Stack space="space.100" style={{ marginBlockStart: 'space.100' }}>
+                <Inline space="space.100" alignBlock="center">
+                  <Spinner size="small" />
+                  <Text size="small" color="subtle">Analyzing meeting transcript and Slack messages…</Text>
+                </Inline>
               </Stack>
+            )}
 
-              <Stack space="space.050">
-                <Heading size="small">⚠️ Warnings — Do not touch / Watch out</Heading>
-                {safeMap(tab2Analysis?.warnings || [], (w, i) => (
-                  <SectionMessage key={i} appearance="warning">
-                    <Text>{w}</Text>
-                  </SectionMessage>
-                ))}
-              </Stack>
+            {/* Show generated content only after analysis completes (has data) and not loading */}
+            {(
+              (tab2Analysis?.meetingStory?.length ?? 0) > 0 ||
+              (tab2Analysis?.warnings?.length ?? 0) > 0 ||
+              (tab2Analysis?.jargonDictionary?.length ?? 0) > 0
+            ) && !loading.tab2 && (
+              <Stack space="space.300" style={{ marginBlockStart: 'space.100' }}>
+                <Stack space="space.050">
+                  <Heading size="small">Meeting story</Heading>
+                  {(tab2Analysis?.meetingStory?.length ?? 0) > 0 ? (
+                    <Stack space="space.050">
+                      {safeMap(tab2Analysis.meetingStory, (m, i) => (
+                        <Box key={i} padding="space.050" style={{ borderLeft: '2px solid var(--ds-border-focused, #0052cc)' }}>
+                          <Text weight="bold">{m?.who || 'Unknown'}</Text>
+                          <Text size="small">{m?.whatHappened || ''}</Text>
+                          <Text size="small" color="subtle">{m?.whyItMatters || ''}</Text>
+                        </Box>
+                      ))}
+                    </Stack>
+                  ) : (
+                    <SectionMessage appearance="info">
+                      <Text>No meeting story extracted.</Text>
+                    </SectionMessage>
+                  )}
+                </Stack>
 
-              <Stack space="space.050">
-                <Heading size="small">Jargon dictionary</Heading>
-                {formatJargon(tab2Analysis?.jargonDictionary || []).length ? (
-                  <Stack space="space.050">
-                    {safeMap(formatJargon(tab2Analysis.jargonDictionary), (j, i) => (
-                      <Inline key={i} space="space.050">
-                        <Text weight="bold">{j?.term || ''}</Text>
-                        <Text size="small" color="subtle">{j?.meaning || ''}</Text>
-                      </Inline>
-                    ))}
-                  </Stack>
-                ) : (
-                  <SectionMessage appearance="info">
-                    <Text>No jargon terms detected in the uploaded text.</Text>
-                  </SectionMessage>
-                )}
-              </Stack>
+                <Stack space="space.050">
+                  <Heading size="small">⚠️ Warnings — Do not touch / Watch out</Heading>
+                  {(tab2Analysis?.warnings?.length ?? 0) > 0 ? (
+                    <Stack space="space.050">
+                      {safeMap(tab2Analysis.warnings, (w, i) => (
+                        <SectionMessage key={i} appearance="warning">
+                          <Text>{w}</Text>
+                        </SectionMessage>
+                      ))}
+                    </Stack>
+                  ) : (
+                    <SectionMessage appearance="info">
+                      <Text>No warnings generated.</Text>
+                    </SectionMessage>
+                  )}
+                </Stack>
 
-              <Stack space="space.075">
-                <Button appearance="primary" onClick={handleAskRovo}>
-                  Ask TicketBuddy in Rovo
-                </Button>
-                <Text size="small" color="subtle">
-                  Opens Rovo Chat with all this context pre-loaded.
-                </Text>
+                <Stack space="space.050">
+                  <Heading size="small">Jargon dictionary</Heading>
+                  {(tab2Analysis?.jargonDictionary?.length ?? 0) > 0 ? (
+                    <Stack space="space.050">
+                      {safeMap(formatJargon(tab2Analysis.jargonDictionary), (j, i) => (
+                        <Inline key={i} space="space.050">
+                          <Text weight="bold">{j?.term || ''}</Text>
+                          <Text size="small" color="subtle">{j?.meaning || ''}</Text>
+                        </Inline>
+                      ))}
+                    </Stack>
+                  ) : (
+                    <SectionMessage appearance="info">
+                      <Text>No jargon terms detected in the uploaded text.</Text>
+                    </SectionMessage>
+                  )}
+                </Stack>
+
+                <Stack space="space.075">
+                  <Button appearance="primary" onClick={handleAskRovo}>
+                    Ask TicketBuddy in Rovo
+                  </Button>
+                  <Text size="small" color="subtle">
+                    Opens Rovo Chat with all this context pre-loaded.
+                  </Text>
+                </Stack>
               </Stack>
-            </Stack>
+            )}
           </Stack>
         </TabPanel>
       </Tabs>
-    </Stack>
+    </Box>
     </Box>
   );
 };

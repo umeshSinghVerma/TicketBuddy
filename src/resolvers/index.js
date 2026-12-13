@@ -1,7 +1,7 @@
 import Resolver from '@forge/resolver';
 import { getTicketContext, createSubtasks } from './jiraService';
 import { getCodebaseContext } from './graphService';
-import { analyzeContext } from './aiService';
+import { analyzeContext, analyzeTab1Only } from './aiService';
 import { saveContext, loadContext, saveAnalysis, loadAnalysis } from './storeService';
 
 const resolver = new Resolver();
@@ -34,15 +34,28 @@ resolver.define('createSubtasks', async (req) => {
 
 // Combines ticket + codebase + uploaded meeting/slack, persists per issueKey,
 // and produces the Tab 1 / Tab 2 analysis.
+// mode: 'tab1' -> fast path, only Jira ticket (summary + description), no GitHub/meeting/slack
 resolver.define('analyze', async (req) => {
   try {
     const issueKey = issueKeyOf(req);
     if (!issueKey) return { error: 'No issueKey available in this context.' };
     const p = req.payload || {};
-    console.log('[analyze] start', { issueKey, repoUrl: p.repoUrl });
+    console.log('[analyze] start', { issueKey, repoUrl: p.repoUrl, mode: p.mode });
+
     const ticket = await getTicketContext(issueKey);
     console.log('[analyze] ticket ok', { summary: ticket?.summary, repoUrl: ticket?.repoUrl, hasError: !!ticket?.error });
     if (ticket?.error) return ticket;
+
+    // Fast path for Simplify Ticket (tab1 only) - NO GitHub fetching
+    if (p.mode === 'tab1') {
+      console.log('[analyze] tab1-only fast path');
+      const result = await analyzeTab1Only(ticket);
+      console.log('[analyze] done', { source: result?.source, hasTab1: !!result?.analysis?.tab1 });
+      await saveAnalysis(issueKey, result);
+      return result;
+    }
+
+    // Full path for Preparation tab (tab1 + tab2)
     const codebase = await getCodebaseContext(p.repoUrl || ticket?.repoUrl, ticket);
     console.log('[analyze] codebase ok', { hasFileMap: !!codebase?.fileMap, fileCount: codebase?.fileMap?.length, githubOk: codebase?.github?.ok });
     if (p.fileMap) codebase.fileMap = p.fileMap;
