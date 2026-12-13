@@ -15,7 +15,7 @@ modules:
       resolver:
         function: resolver
       title: TicketBuddy
-      icon: https://raw.githubusercontent.com/umeshSinghVerma/TicketBuddy/refs/heads/master/src/resources/ticket_buddy_logo.png
+      icon: https://github.com/umeshSinghVerma/TicketBuddy/blob/master/src/resources/logo.png?raw=true
       render: native
   # Bonus modules — added later, one at a time, as we need them:
   # rovo:agent + action   → needs an `app.rovo` metadata block
@@ -57,3 +57,4 @@ permissions:
     images:
       - address: https://raw.githubusercontent.com
       - address: https://wac-cdn.atlassian.com
+      - address: https://github.com
