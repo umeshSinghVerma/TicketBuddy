@@ -1,4 +1,11 @@
 import { chat, list } from '@forge/llm';
+import {
+  SIMPLIFY_PART1_SYSTEM_PROMPT,
+  SIMPLIFY_PART2_SYSTEM_PROMPT,
+  buildPart1Prompt,
+  buildPart2Prompt,
+  stripMarkdownFences,
+} from '../prompts/simplifyTicket';
 
 // ---------------------------------------------------------------------------
 // TicketBuddy analysis: Ticket + codebase context + meeting.txt + slack.txt
@@ -8,46 +15,41 @@ import { chat, list } from '@forge/llm';
 // analyzer so the demo never breaks.
 // ---------------------------------------------------------------------------
 
-// Fast model for tab1-only analysis (well under 25s Forge limit)
-const FAST_MODEL = 'claude-sonnet-5-5';
+// Opus 4.8 for Tab 1 two-part split (no temperature/top_p supported)
+const PART1_MODEL = 'claude-opus-4-8';
 
-async function pickFastModel() {
+async function pickPart1Model() {
   try {
     const res = await list();
     console.debug('[aiService] available models for tab1:', res?.models?.map((m) => m.model));
-    // Prefer Sonnet 5.5
+    // Prefer Opus 4.8
     const preferred = (res.models || []).find(
-      (m) => m.model === 'claude-sonnet-5-5'
+      (m) => m.model === 'claude-opus-4-8'
     );
-    if (preferred?.model) return preferred.model;
-    // Fallback to Sonnet 4.5 if 5.5 not available
-    const fallback = (res.models || []).find((m) => m.model === 'claude-sonnet-4-5-20250929' || m.model === 'claude-sonnet-4-5');
-    if (fallback?.model) return fallback.model;
-    // Any active sonnet model
-    const activeSonnet = (res.models || []).find((m) => m.status === 'active' && m.model.includes('sonnet'));
-    if (activeSonnet?.model) return activeSonnet.model;
-    return FAST_MODEL;
+    if (preferred?.model) {
+      console.debug('[aiService] pickPart1Model selected:', preferred.model);
+      return preferred.model;
+    }
+    // Fallback to any active opus model
+    const activeOpus = (res.models || []).find((m) => m.status === 'active' && m.model.includes('opus'));
+    if (activeOpus?.model) {
+      console.debug('[aiService] pickPart1Model selected:', activeOpus.model);
+      return activeOpus.model;
+    }
+    // Last resort: any active model
+    const activeModel = (res.models || []).find((m) => m.status === 'active');
+    if (activeModel?.model) {
+      console.debug('[aiService] pickPart1Model selected (last resort):', activeModel.model);
+      return activeModel.model;
+    }
+    console.debug('[aiService] pickPart1Model selected (default):', PART1_MODEL);
+    return PART1_MODEL;
   } catch (e) {
-    console.warn('[aiService] pickFastModel list() failed, using default:', e);
-    return FAST_MODEL;
+    console.warn('[aiService] pickPart1Model list() failed, using default:', e);
+    console.debug('[aiService] pickPart1Model selected (error fallback):', PART1_MODEL);
+    return PART1_MODEL;
   }
 }
-
-// Concise system prompt for tab1-only (summary + description only, no repo/meeting/slack)
-const TAB1_SYSTEM_PROMPT = [
-  'You are TicketBuddy, a warm assistant inside a Jira issue panel that helps new/junior developers.',
-  'Explain everything in plain, everyday English — zero corporate jargon. If you must use a technical term, define it in the same sentence.',
-  'You receive ONLY the Jira ticket (summary + description). No GitHub repo, no meeting transcript, no Slack.',
-  'Respond with STRICT JSON only — no markdown fences, no commentary — in exactly this shape:',
-  JSON.stringify({
-    tab1: {
-      plainEnglishSummary: '2-3 sentences explaining what is broken/needed in everyday words',
-      everydayAnalogy: 'a relatable real-world analogy of how the bug happens',
-      codebaseMap: [{ path: 'src/file.js', oneLiner: 'one simple sentence on what this file does' }],
-      steps: [{ stepNumber: 1, title: 'short step title', filePath: 'src/file.js', explanation: 'what to look at/change here', codeHint: 'small hint, not full code' }],
-    },
-  }),
-].join('\n');
 
 const SYSTEM_PROMPT = [
   'You are TicketBuddy, a warm assistant inside a Jira issue panel that helps new/junior developers.',
@@ -69,26 +71,31 @@ const SYSTEM_PROMPT = [
   }),
 ].join('\n');
 
-const DEFAULT_MODEL = 'claude-sonnet-5-5';
+const DEFAULT_MODEL = 'claude-opus-5-5';
 
 async function pickModel() {
   try {
     // Use the list() function to discover supported models
     const res = await list();
     console.debug('[aiService] available models:', res?.models?.map(m => m.model));
-    // Prefer Sonnet 5.5
+    // Prefer Opus 5.5
     const preferred = (res.models || []).find((m) =>
-      m.model === 'claude-sonnet-5-5'
+      m.model === 'claude-opus-5-5'
     );
     if (preferred?.model) return preferred.model;
-    // Fallback to Sonnet 4.5
+    // Fallback to Sonnet 5.5
     const fallback = (res.models || []).find((m) =>
-      m.model === 'claude-sonnet-4-5-20250929' || m.model === 'claude-sonnet-4-5'
+      m.model === 'claude-sonnet-5-5'
     );
     if (fallback?.model) return fallback.model;
-    // Any active sonnet model
-    const activeSonnet = (res.models || []).find((m) => m.status === 'active' && m.model.includes('sonnet'));
-    if (activeSonnet?.model) return activeSonnet.model;
+    // Fallback to Sonnet 4.5
+    const fallback2 = (res.models || []).find((m) =>
+      m.model === 'claude-sonnet-4-5-20250929' || m.model === 'claude-sonnet-4-5'
+    );
+    if (fallback2?.model) return fallback2.model;
+    // Any active sonnet/opus model
+    const activeModel = (res.models || []).find((m) => m.status === 'active' && (m.model.includes('sonnet') || m.model.includes('opus')));
+    if (activeModel?.model) return activeModel.model;
     // Last resort
     return DEFAULT_MODEL;
   } catch (e) {
@@ -279,97 +286,162 @@ export async function analyzeContext({ ticket, codebase, meeting, slack }) {
 
 // --------------------------------- tab1-only fast path ------------------------------------
 
-// Deterministic fallback for tab1-only (summary + description only)
-function templateTab1Only({ ticket }) {
+// Deterministic fallback for tab1-only (summary + description only) — returns Markdown string
+function templateTab1OnlyMarkdown({ ticket }) {
   const safeTicket = ticket || {};
-  const summaryText = [safeTicket?.summary, safeTicket?.description].filter(Boolean).join(' — ');
-  const firstSentences = (safeTicket?.description || '').split(/(?<=[.!?])\s+/).filter(Boolean).slice(0, 2).join(' ');
-  const analogy = (ANALOGIES.find(([re]) => re.test(summaryText + ' ' + (safeTicket?.description || ''))) || [null, 'Think of the system like a chain of dominoes: one wrong piece tips the next one, and the visible bug is usually a few steps downstream from the real cause.'])[1];
+  const summary = safeTicket?.summary || 'this issue';
+  const description = safeTicket?.description || '';
+  const summaryText = [summary, description].filter(Boolean).join(' — ');
+  const firstSentences = description.split(/(?<=[.!?])\s+/).filter(Boolean).slice(0, 2).join(' ');
+  const analogy = (ANALOGIES.find(([re]) => re.test(summaryText + ' ' + description)) || [null, 'Think of the system like a chain of dominoes: one wrong piece tips the next one, and the visible bug is usually a few steps downstream from the real cause.'])[1];
 
   // Infer file paths from ticket description if any are mentioned
-  const filePathMatches = (safeTicket?.description || '').match(/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\.[a-zA-Z0-9]+)?)/g) || [];
+  const filePathMatches = description.match(/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\.[a-zA-Z0-9]+)?)/g) || [];
   const uniquePaths = [...new Set(filePathMatches)].slice(0, 5);
-  const codebaseMap = uniquePaths.map((p) => ({ path: p, oneLiner: `Likely relevant to "${safeTicket?.summary || 'this issue'}" — open it first when tracing this bug.` }));
 
-  const steps = uniquePaths.length
-    ? uniquePaths.map((p, i) => ({
-        stepNumber: i + 1,
-        title: `Open ${p.split('/').pop()}`,
-        filePath: p,
-        explanation: `Read this file to see how it contributes to "${safeTicket?.summary || 'this ticket'}".`,
-        codeHint: 'Look for where the input is handled and where the output is produced.',
-      }))
-    : [{ stepNumber: 1, title: 'Read the ticket description', filePath: '(Jira ticket)', explanation: 'The ticket description lists what is broken and what "done" looks like.', codeHint: 'Start with the acceptance criteria.' }];
+  let md = '';
+  md += `## In one sentence\n\n`;
+  md += `The issue **${summary}** needs attention — ${firstSentences || 'the description explains what is broken and what "done" looks like.'}\n\n`;
 
-  return {
-    tab1: {
-      plainEnglishSummary: firstSentences || `The ticket "${safeTicket?.summary || 'this issue'}" needs attention. Read the description in Jira for the details.`,
-      everydayAnalogy: analogy,
-      codebaseMap,
-      steps,
-    },
-  };
+  md += `## The picture to hold\n\n`;
+  md += `${analogy}\n\n`;
+
+  md += `## What's happening (mechanism first)\n\n`;
+  md += `${firstSentences || 'The ticket description explains the problem in detail.'}\n\n`;
+
+  if (uniquePaths.length > 0) {
+    md += `## Where to start\n\n`;
+    uniquePaths.forEach((p, i) => {
+      md += `${i + 1}. **\`${p}\`** — Likely relevant to "${summary}" — open it first when tracing this issue.\n`;
+    });
+    md += '\n';
+  }
+
+  md += `## What "done" looks like\n\n`;
+  md += `- The acceptance criteria from the ticket are met.\n`;
+  md += `- The specific failure described no longer occurs.\n`;
+  if (uniquePaths.length > 0) {
+    md += `- Changes to \`${uniquePaths[0]}\` (and related files) resolve the root cause.\n`;
+  }
+  md += '\n';
+
+  md += `## Where the analogy breaks\n\n`;
+  md += `- The analogy simplifies the real concurrent/multi-component behavior into a single sequence.\n`;
+  md += `- Real systems have multiple overlapping operations the analogy represents linearly.\n\n`;
+
+  md += `## Words introduced here\n\n`;
+  md += '*(No new technical terms introduced in this explanation — everything is described in everyday language.)*\n';
+
+  return md;
 }
 
-export async function analyzeTab1Only(ticket) {
+// --------------------------------- tab1-only fast path: PART 1 ------------------------------------
+
+export async function analyzeTab1Part1(ticket) {
   try {
-    const model = await pickFastModel();
-    const userContent = [
-      `JIRA TICKET (${ticket?.issueKey || 'unknown'}):`,
-      `Summary: ${ticket?.summary || ''}`,
-      `Type: ${ticket?.type || ''} | Status: ${ticket?.status || ''}`,
-      `Description: ${(ticket?.description || '').slice(0, 3000)}`,
-      Array.isArray(ticket?.comments) && ticket.comments.length
-        ? `Recent comments: ${ticket.comments.slice(0, 3).map((c) => `${c.author}: ${c.body}`).join(' | ')}`
-        : '',
-    ].join('\n');
+    const model = await pickPart1Model();
+    const userContent = buildPart1Prompt({
+      summary: ticket?.summary,
+      description: ticket?.description,
+    });
 
     try {
       const res = await chat({
         model,
-        temperature: 0.2,
-        max_completion_tokens: 1200,
+        max_tokens: 1300,
         messages: [
-          { role: 'system', content: [{ type: 'text', text: TAB1_SYSTEM_PROMPT }] },
+          { role: 'system', content: [{ type: 'text', text: SIMPLIFY_PART1_SYSTEM_PROMPT }] },
           { role: 'user', content: [{ type: 'text', text: userContent }] },
         ],
       });
-      const content = res?.choices?.[0]?.message?.content;
+      const choice = res?.choices?.[0];
+      const finishReason = choice?.finish_reason || choice?.stop_reason;
+      console.debug('[aiService] tab1-part1 finish_reason:', finishReason, 'response_length:', (Array.isArray(choice?.message?.content) ? choice.message.content : []).map(c => c?.text || '').join('').length);
+      if (finishReason && finishReason !== 'stop' && finishReason !== 'end_turn') {
+        console.warn('[aiService] tab1-part1 truncated, finish_reason:', finishReason);
+      }
+      const content = choice?.message?.content;
       const text = (Array.isArray(content) ? content : []).map((c) => c?.text || '').join('\n');
+      const markdown = stripMarkdownFences(text);
 
-      // Parse and validate JSON response
-      const start = text.indexOf('{');
-      const end = text.lastIndexOf('}');
-      if (start === -1 || end <= start) throw new Error('LLM response contained no JSON object');
-      const raw = JSON.parse(text.slice(start, end + 1));
-
-      // Normalize to ensure tab1 structure
-      const tab1 = raw.tab1 || {};
       return {
         source: 'atlassian-ai',
         model,
         analysis: {
-          tab1: {
-            plainEnglishSummary: tab1.plainEnglishSummary || '',
-            everydayAnalogy: tab1.everydayAnalogy || '',
-            codebaseMap: Array.isArray(tab1.codebaseMap) ? tab1.codebaseMap : [],
-            steps: Array.isArray(tab1.steps) ? tab1.steps : [],
-          },
+          tab1Part1Markdown: markdown,
         },
       };
     } catch (e) {
-      console.error('[aiService] tab1 chat caught, using fallback:', e);
+      console.error('[aiService] tab1-part1 chat caught, using fallback:', e);
       return {
         source: 'fallback',
         fallbackReason: String(e),
-        analysis: templateTab1Only({ ticket }),
+        analysis: {
+          tab1Part1Markdown: `[Fallback Part 1] ${templateTab1OnlyMarkdown({ ticket }).split('\n\n').slice(0, 3).join('\n\n')}`,
+        },
       };
     }
   } catch (e) {
     return {
       source: 'fallback',
       fallbackReason: `outer error: ${e.message || String(e)}`,
-      analysis: templateTab1Only({ ticket }),
+      analysis: {
+        tab1Part1Markdown: `[Fallback Part 1] ${templateTab1OnlyMarkdown({ ticket }).split('\n\n').slice(0, 3).join('\n\n')}`,
+      },
+    };
+  }
+}
+
+// --------------------------------- tab1-only fast path: PART 2 ------------------------------------
+
+export async function analyzeTab1Part2(ticket, part1Text) {
+  try {
+    const model = await pickPart1Model();
+    const userContent = buildPart2Prompt({
+      summary: ticket?.summary,
+      description: ticket?.description,
+      part1Text,
+    });
+
+    try {
+      const res = await chat({
+        model,
+        max_tokens: 900,
+        messages: [
+          { role: 'system', content: [{ type: 'text', text: SIMPLIFY_PART2_SYSTEM_PROMPT }] },
+          { role: 'user', content: [{ type: 'text', text: userContent }] },
+        ],
+      });
+      const choice = res?.choices?.[0];
+      console.debug('[aiService] tab1-part2 finish_reason:', choice?.finish_reason || choice?.stop_reason);
+      const content = choice?.message?.content;
+      const text = (Array.isArray(content) ? content : []).map((c) => c?.text || '').join('\n');
+      const markdown = stripMarkdownFences(text);
+
+      return {
+        source: 'atlassian-ai',
+        model,
+        analysis: {
+          tab1Part2Markdown: markdown,
+        },
+      };
+    } catch (e) {
+      console.error('[aiService] tab1-part2 chat caught, using fallback:', e);
+      return {
+        source: 'fallback',
+        fallbackReason: String(e),
+        analysis: {
+          tab1Part2Markdown: `[Fallback Part 2] The fix is straightforward: the code now checks the condition before proceeding, so both Task A and Task B complete without getting stuck.`,
+        },
+      };
+    }
+  } catch (e) {
+    return {
+      source: 'fallback',
+      fallbackReason: `outer error: ${e.message || String(e)}`,
+      analysis: {
+        tab1Part2Markdown: `[Fallback Part 2] The fix is straightforward: the code now checks the condition before proceeding, so both Task A and Task B complete without getting stuck.`,
+      },
     };
   }
 }

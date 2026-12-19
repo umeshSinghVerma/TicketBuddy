@@ -27,6 +27,7 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { invoke, rovo } from '@forge/bridge';
 import { useProductContext } from '@forge/react';
+import { parseExplanationBlocks, parseInlineSegments } from './markdownParser';
 
 // ---------------------------------------------------------------------------
 // Error Boundary: catches any render error and shows a friendly message
@@ -81,6 +82,193 @@ const toArray = (v) => (Array.isArray(v) ? v : []);
 const safeMap = (arr, fn) => toArray(arr).map(fn);
 
 // ---------------------------------------------------------------------------
+// Typography constants — single source of truth for Tab 1 body scale
+// ---------------------------------------------------------------------------
+// @forge/react v12 Text sizes: 'small' | 'medium' | 'large' | 'xlarge'
+// We use 'medium' as base body since it's Forge's default paragraph size.
+const BODY_TEXT_SIZE = 'medium';
+const BODY_LINE_HEIGHT = 1.6;
+const CODE_TEXT_SIZE = 'small'; // inline code slightly smaller than body
+
+// ---------------------------------------------------------------------------
+// Render parsed explanation blocks using Forge UI Kit primitives only
+// ---------------------------------------------------------------------------
+function renderExplanation(markdown) {
+  if (!markdown || !markdown.trim()) return null;
+
+  const blocks = parseExplanationBlocks(markdown);
+
+  // Helper to render inline segments (bold, italic, code, plain text)
+  // All inline spans use the exact same BODY_TEXT_SIZE so they never shift
+  // relative to their surrounding paragraph/list line.
+  const renderInline = (text) => {
+    const segments = parseInlineSegments(text);
+    return segments.map((seg, idx) => {
+      const key = `seg-${idx}`;
+      switch (seg.type) {
+        case 'bold':
+          return <Text as="span" size={BODY_TEXT_SIZE} weight="bold" key={key}>{seg.content}</Text>;
+        case 'italic':
+          return <Text as="span" size={BODY_TEXT_SIZE} style={{ fontStyle: 'italic' }} key={key}>{seg.content}</Text>;
+        case 'code':
+          return (
+            <Text
+              as="span"
+              size={CODE_TEXT_SIZE}
+              key={key}
+              style={{
+                fontFamily: 'monospace',
+                backgroundColor: 'var(--ds-background-accent-gray-subtlest, #f0f0f0)',
+                padding: '1px 4px',
+                borderRadius: '3px',
+              }}
+            >
+              {seg.content}
+            </Text>
+          );
+        default:
+          return <Text as="span" size={BODY_TEXT_SIZE} key={key}>{seg.content}</Text>;
+      }
+    });
+  };
+
+  // -------------------------------------------------------------------------
+  // Group blocks into sections: each heading + all following blocks until next heading
+  // This lets us control heading→body spacing AND section→section gaps separately.
+  // -------------------------------------------------------------------------
+  const sections = [];
+  let currentSection = { heading: null, body: [] };
+
+  for (const block of blocks) {
+    if (block.type === 'heading') {
+      // Close current section if it has content
+      if (currentSection.heading || currentSection.body.length > 0) {
+        sections.push(currentSection);
+      }
+      currentSection = { heading: block, body: [] };
+    } else {
+      currentSection.body.push(block);
+    }
+  }
+  // Push final section
+  if (currentSection.heading || currentSection.body.length > 0) {
+    sections.push(currentSection);
+  }
+
+  // Render a single section (heading + its body blocks)
+  const renderSection = (section, sectionIdx) => {
+    const isFirstSection = sectionIdx === 0;
+    const sectionKey = `section-${sectionIdx}`;
+
+    // Render the heading (if present)
+    const headingNode = section.heading ? (
+      <Box
+        key={`${sectionKey}-heading`}
+        style={{
+          paddingBlockStart: isFirstSection ? 'space.0' : 'space.250',
+          paddingBlockEnd: 'space.050',
+        }}
+      >
+        <Text size="large" weight="bold">{section.heading.text}</Text>
+      </Box>
+    ) : null;
+
+    // Render body blocks with smart grouping:
+    // - If a paragraph ends with ':' and is immediately followed by a list,
+    //   group them tightly (lead-in + list)
+    // - Otherwise, normal inter-block spacing
+    const bodyNodes = [];
+    for (let i = 0; i < section.body.length; i++) {
+      const block = section.body[i];
+      const blockKey = `${sectionKey}-body-${i}`;
+      const nextBlock = section.body[i + 1];
+      const isLast = i === section.body.length - 1;
+
+      // Check for lead-in paragraph: ends with ':' and next is a list
+      const isLeadIn = block.type === 'paragraph' &&
+        block.text.trim().endsWith(':') &&
+        nextBlock && (nextBlock.type === 'bullet_list' || nextBlock.type === 'numbered_list');
+
+      if (isLeadIn) {
+        // Render lead-in paragraph + list together in a tight stack
+        const listBlock = nextBlock;
+        const listKey = `${sectionKey}-body-${i + 1}`;
+        bodyNodes.push(
+          <Stack key={`${blockKey}-${listKey}-group`} space="space.050">
+            <Text key={blockKey} size={BODY_TEXT_SIZE} style={{ lineHeight: BODY_LINE_HEIGHT }}>
+              {renderInline(block.text)}
+            </Text>
+            {renderList(listBlock, listKey)}
+          </Stack>
+        );
+        i++; // Skip the list block since we rendered it
+      } else {
+        // Normal standalone block
+        bodyNodes.push(renderBlock(block, blockKey));
+      }
+    }
+
+    // Section: heading (optional) + body blocks
+    // Tight heading→first-body gap (space.075), body inter-block (space.050) — tighter paragraph-to-paragraph
+    return (
+      <Stack key={sectionKey} space="space.100">
+        {headingNode}
+        <Stack space="space.050">{bodyNodes}</Stack>
+      </Stack>
+    );
+  };
+
+  // Render a single block (non-heading)
+  const renderBlock = (block, key) => {
+    switch (block.type) {
+      case 'paragraph':
+        // Use as="span" inside Box to avoid <p> default margins stacking with Stack gap
+        return (
+          <Box key={key}>
+            <Text as="span" size={BODY_TEXT_SIZE} style={{ lineHeight: BODY_LINE_HEIGHT }}>
+              {renderInline(block.text)}
+            </Text>
+          </Box>
+        );
+      case 'bullet_list':
+        return renderList(block, key);
+      case 'numbered_list':
+        return renderList(block, key);
+      case 'code_block':
+        return <CodeBlock key={key} language={block.language}>{block.code}</CodeBlock>;
+      default:
+        return null;
+    }
+  };
+
+  // Render a list (bullet or numbered) with compact item spacing
+  const renderList = (block, key) => {
+    const isNumbered = block.type === 'numbered_list';
+    return (
+      <Stack key={key} space="space.075" style={{ paddingInlineStart: 'space.200' }}>
+        {block.items.map((item, itemIdx) => (
+          <Inline key={`${key}-item-${itemIdx}`} space="space.100" alignBlock="start">
+            <Text size={BODY_TEXT_SIZE} weight="bold">
+              {isNumbered ? `${itemIdx + 1}.` : '•'}
+            </Text>
+            <Box style={{ flex: 1, minWidth: 0 }}>{renderInline(item)}</Box>
+          </Inline>
+        ))}
+      </Stack>
+    );
+  };
+
+  // -------------------------------------------------------------------------
+  // Top-level: sections separated by generous gap (space.250)
+  // -------------------------------------------------------------------------
+  return (
+    <Stack space="space.250">
+      {sections.map((section, idx) => renderSection(section, idx))}
+    </Stack>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -121,6 +309,8 @@ const defaultTab1 = {
   everydayAnalogy: '',
   codebaseMap: [],
   steps: [],
+  markdown: '',
+  part1Text: '',
 };
 const defaultTab2 = {
   meetingStory: [],
@@ -182,6 +372,7 @@ const App = () => {
     everydayAnalogy: '',
     codebaseMap: [],
     steps: [],
+    markdown: '', // new: raw Markdown from tab1-only fast path
   });
   const [tab2Analysis, setTab2Analysis] = useState({
     meetingStory: [],
@@ -220,7 +411,9 @@ const App = () => {
         console.debug('[TicketBuddy] analysisRes:', analysisRes);
         console.debug('[TicketBuddy] ticketRes:', ticketRes);
         // Merge loaded data with safe defaults
-        setTab1Analysis({ ...defaultTab1, ...(analysisRes?.analysis?.tab1 || {}) });
+        const loadedTab1 = analysisRes?.analysis?.tab1 || {};
+        const loadedMarkdown = analysisRes?.analysis?.tab1Markdown || '';
+        setTab1Analysis({ ...defaultTab1, ...loadedTab1, markdown: loadedMarkdown });
         setTab2Analysis({ ...defaultTab2, ...(analysisRes?.analysis?.tab2 || {}) });
         if (ticketRes?.repoUrl) setRepoUrl(ticketRes.repoUrl);
       } catch (e) {
@@ -263,11 +456,13 @@ const App = () => {
         // DEFENSIVE: normalize all array fields so nothing is ever undefined
         const rawTab1 = res?.analysis?.tab1 || {};
         const rawTab2 = res?.analysis?.tab2 || {};
+        const tab1Markdown = res?.analysis?.tab1Markdown || '';
         const safeTab1 = {
           plainEnglishSummary: rawTab1.plainEnglishSummary || '',
           everydayAnalogy: rawTab1.everydayAnalogy || '',
           codebaseMap: toArray(rawTab1.codebaseMap),
           steps: toArray(rawTab1.steps),
+          markdown: tab1Markdown,
         };
         const safeTab2 = {
           meetingStory: toArray(rawTab2.meetingStory),
@@ -291,11 +486,73 @@ const App = () => {
     [issueKey, loading, error]
   );
 
-  // ---- Tab 1: Simplify Ticket ----
-  const handleSimplify = () => {
-    // Fast path: analyze ONLY the Jira ticket (summary + description) for Tab 1
-    // No GitHub fetching, no meeting/slack - just the ticket itself
-    runAnalyze({ repoUrl: repoUrl.trim() || undefined, mode: 'tab1' }, 'tab1');
+  // ---- Tab 1: Simplify Ticket (two-part split) ----
+  const [loadingPart1, setLoadingPart1] = useState(false);
+  const [loadingPart2, setLoadingPart2] = useState(false);
+
+  const handleSimplify = async () => {
+    if (!issueKey) {
+      setError({ ...error, tab1: 'No issue context available.' });
+      return;
+    }
+    // Clear ALL previous state so re-analyze never mixes old output with new errors
+    setTab1Analysis(prev => ({ ...prev, markdown: '', part1Text: '', plainEnglishSummary: '', everydayAnalogy: '', codebaseMap: [], steps: [] }));
+    // Part 1
+    setLoadingPart1(true);
+    setError({ ...error, tab1: '' });
+    try {
+      const res1 = await invoke('analyze', { issueKey, mode: 'tab1-part1' });
+      console.debug('[TicketBuddy] part1 response:', res1);
+      if (res1?.error) {
+        setError({ ...error, tab1: `Part 1 error: ${res1.error}` });
+        setLoadingPart1(false);
+        return;
+      }
+      const part1Markdown = res1?.analysis?.tab1Part1Markdown || res1?.analysis?.tab1Markdown || '';
+      console.debug('[TicketBuddy] part1Markdown length:', part1Markdown.length, 'finish_reason logged in backend');
+      if (!part1Markdown.trim()) {
+        setError({ ...error, tab1: 'Part 1 returned empty text (check finish_reason in logs)' });
+        setLoadingPart1(false);
+        return;
+      }
+      // Update state with Part 1 immediately
+      setTab1Analysis(prev => ({ ...prev, markdown: part1Markdown, part1Text: part1Markdown }));
+    } catch (e) {
+      console.error('[TicketBuddy] part1 invoke failed:', e);
+      setError({ ...error, tab1: `Part 1 failed: ${e}` });
+      setLoadingPart1(false);
+      return;
+    }
+    setLoadingPart1(false);
+
+    // Part 2 — auto-chain immediately
+    // Use the part1Text we just set in state (already saved to KVS by backend)
+    const loadRes = await invoke('loadAnalysis', { issueKey });
+    const part1Text = loadRes?.analysis?.tab1Markdown || part1Markdown || '';
+    if (!part1Text.trim()) {
+      setError({ ...error, tab1: 'Part 1 returned empty — cannot continue.' });
+      return;
+    }
+    setLoadingPart2(true);
+    try {
+      const res2 = await invoke('analyze', { issueKey, mode: 'tab1-part2', part1Text });
+      console.debug('[TicketBuddy] part2 response:', res2);
+      if (res2?.error) {
+        setError({ ...error, tab1: `Part 2 error: ${res2.error}` });
+        setLoadingPart2(false);
+        return;
+      }
+      const part2Markdown = res2?.analysis?.tab1Part2Markdown || '';
+      // Load the combined saved analysis (Part 1 + Part 2)
+      const combinedRes = await invoke('loadAnalysis', { issueKey });
+      const combinedMarkdown = combinedRes?.analysis?.tab1Markdown || '';
+      setTab1Analysis(prev => ({ ...prev, markdown: combinedMarkdown, part1Text: '' }));
+    } catch (e) {
+      console.error('[TicketBuddy] part2 invoke failed:', e);
+      setError({ ...error, tab1: `Part 2 failed: ${e}` });
+    } finally {
+      setLoadingPart2(false);
+    }
   };
 
 
@@ -479,18 +736,18 @@ const App = () => {
             {/* Clean layout spacer for breathing room below tab underline */}
             <Box paddingBlock="space.050" />
 
-            {/* Show loading indicator while analyzing */}
-            {loading.tab1 && (
+            {/* Show loading indicator while Part 1 is analyzing */}
+            {loadingPart1 && (
               <Stack space="space.100" style={{ marginBlockStart: 'space.100' }} alignInline="stretch">
                 <Inline space="space.100" alignBlock="center">
                   <Spinner size="small" />
-                  <Text size="small" color="subtle">Analyzing ticket with Atlassian AI…</Text>
+                  <Text size="small" color="subtle">Analyzing ticket (Part 1/2)…</Text>
                 </Inline>
               </Stack>
             )}
 
             {/* Initial empty state: dashed card with Simplify ticket button */}
-            {!loading.tab1 && !(
+            {!loadingPart1 && !loadingPart2 && !tab1Analysis?.markdown && !tab1Analysis?.part1Text && !(
               tab1Analysis?.plainEnglishSummary ||
               tab1Analysis?.everydayAnalogy ||
               (tab1Analysis?.codebaseMap?.length ?? 0) > 0 ||
@@ -521,90 +778,103 @@ const App = () => {
                     <Button
                       appearance="default"
                       onClick={handleSimplify}
-                      isDisabled={loading.tab1}
+                      isDisabled={loadingPart1}
                     >
                       Simplify ticket
                     </Button>
                   </Inline>
                   <Text size="small" color="subtle" align="center">
-                    Get a plain-English summary, relevant repo files, and a step-by-step implementation checklist.
+                    Get a plain-English explanation in two fast parts.
                   </Text>
                 </Stack>
               </Box>
             )}
 
-            {/* Show generated content after analysis completes (has data) and not loading */}
-            {(
-              tab1Analysis?.plainEnglishSummary ||
-              tab1Analysis?.everydayAnalogy ||
-              (tab1Analysis?.codebaseMap?.length ?? 0) > 0 ||
-              (tab1Analysis?.steps?.length ?? 0) > 0
-            ) && !loading.tab1 && (
-              <Stack space="space.250" style={{ marginBlockStart: 'space.100' }} alignInline="stretch">
+            {/* Show Part 1 immediately when available, and Part 2 when ready */}
+            {(tab1Analysis?.part1Text || tab1Analysis?.markdown) && (!loadingPart1 || loadingPart2) && (
+              <Stack space="space.150" style={{ marginBlockStart: 'space.100' }} alignInline="stretch">
                 {/* Re-analyze action button at top of results */}
                 <Stack space="space.100" alignInline="center">
                   <Inline space="space.100" alignBlock="center">
                     <Button
                       appearance="secondary"
                       onClick={handleSimplify}
-                      isDisabled={loading.tab1}
+                      isDisabled={loadingPart1 || loadingPart2}
                     >
                       Re-analyze ticket
                     </Button>
                   </Inline>
                 </Stack>
 
-                <Stack space="space.050">
-                  <Heading size="small">What&apos;s this ticket about?</Heading>
-                  <Inline space="space.050">
-                    <Text weight="bold">Summary:</Text>
-                    <Text>{tab1Analysis?.plainEnglishSummary || '—'}</Text>
-                  </Inline>
-                  <Inline space="space.050">
-                    <Text weight="bold">Analogy:</Text>
-                    <Text>{tab1Analysis?.everydayAnalogy || '—'}</Text>
-                  </Inline>
-                </Stack>
+                {/* Combined Markdown (Part 1 + Part 2) or Part 1 only while Part 2 loads */}
+                <Box padding="space.100" style={{ borderRadius: 'border.radius', backgroundColor: 'var(--ds-background-accent-gray-subtlest, #f8f9fa)' }}>
+                  {renderExplanation(tab1Analysis?.markdown || tab1Analysis?.part1Text || '')}
+                </Box>
 
-                <Stack space="space.050">
-                  <Heading size="small">Codebase map</Heading>
-                  {tab1Analysis?.codebaseMap?.length ? (
-                    <Stack space="space.050">
-                      {safeMap(tab1Analysis.codebaseMap, (c, i) => (
-                        <Inline key={i} space="space.050">
-                          <Text weight="bold">{c?.path || ''}</Text>
-                          <Text size="small" color="subtle"> — {c?.oneLiner || ''}</Text>
-                        </Inline>
-                      ))}
-                    </Stack>
-                  ) : (
-                    <SectionMessage appearance="info">
-                      <Text>No codebase map available.</Text>
-                    </SectionMessage>
-                  )}
-                </Stack>
+                {/* Subtle loading indicator at bottom while Part 2 generates */}
+                {loadingPart2 && (
+                  <Inline space="space.075" alignBlock="center" style={{ paddingBlockStart: 'space.050' }}>
+                    <Spinner size="small" />
+                    <Text size="small" color="subtle">Finishing explanation (Part 2/2)…</Text>
+                  </Inline>
+                )}
 
-                <Stack space="space.050">
-                  <Heading size="small">Step-by-step checklist</Heading>
-                  {tab1Analysis?.steps?.length ? (
+                {/* Legacy: structured sections (for backward compatibility with full analysis) */}
+                {!tab1Analysis?.markdown && !tab1Analysis?.part1Text && (
+                  <>
                     <Stack space="space.050">
-                      {safeMap(tab1Analysis.steps, (s, i) => (
-                        <Box key={i} padding="space.050" style={{ borderLeft: '2px solid var(--ds-border-focused, #0052cc)' }}>
-                          <Inline space="space.050">
-                            <Text weight="bold">{s?.stepNumber && s?.stepNumber > 0 ? s?.stepNumber : i + 1}. {s?.title || 'Untitled step'}</Text>
-                          </Inline>
-                          <Text size="small" color="subtle">{s?.filePath || '-'}</Text>
-                          <Text size="small">{s?.explanation || '-'}</Text>
-                          <Text size="small" color="subtle">Hint: {s?.codeHint || '-'}</Text>
-                        </Box>
-                      ))}
+                      <Heading size="small">What&apos;s this ticket about?</Heading>
+                      <Inline space="space.050">
+                        <Text weight="bold">Summary:</Text>
+                        <Text>{tab1Analysis?.plainEnglishSummary || '—'}</Text>
+                      </Inline>
+                      <Inline space="space.050">
+                        <Text weight="bold">Analogy:</Text>
+                        <Text>{tab1Analysis?.everydayAnalogy || '—'}</Text>
+                      </Inline>
                     </Stack>
-                  ) : (
-                    <SectionMessage appearance="info">
-                      <Text>No steps generated.</Text>
-                    </SectionMessage>
-                  )}
-                </Stack>
+
+                    <Stack space="space.050">
+                      <Heading size="small">Codebase map</Heading>
+                      {tab1Analysis?.codebaseMap?.length ? (
+                        <Stack space="space.050">
+                          {safeMap(tab1Analysis.codebaseMap, (c, i) => (
+                            <Inline key={i} space="space.050">
+                              <Text weight="bold">{c?.path || ''}</Text>
+                              <Text size="small" color="subtle"> — {c?.oneLiner || ''}</Text>
+                            </Inline>
+                          ))}
+                        </Stack>
+                      ) : (
+                        <SectionMessage appearance="info">
+                          <Text>No codebase map available.</Text>
+                        </SectionMessage>
+                      )}
+                    </Stack>
+
+                    <Stack space="space.050">
+                      <Heading size="small">Step-by-step checklist</Heading>
+                      {tab1Analysis?.steps?.length ? (
+                        <Stack space="space.050">
+                          {safeMap(tab1Analysis.steps, (s, i) => (
+                            <Box key={i} padding="space.050" style={{ borderLeft: '2px solid var(--ds-border-focused, #0052cc)' }}>
+                              <Inline space="space.050">
+                                <Text weight="bold">{s?.stepNumber && s?.stepNumber > 0 ? s?.stepNumber : i + 1}. {s?.title || 'Untitled step'}</Text>
+                              </Inline>
+                              <Text size="small" color="subtle">{s?.filePath || '-'}</Text>
+                              <Text size="small">{s?.explanation || '-'}</Text>
+                              <Text size="small" color="subtle">Hint: {s?.codeHint || '-'}</Text>
+                            </Box>
+                          ))}
+                        </Stack>
+                      ) : (
+                        <SectionMessage appearance="info">
+                          <Text>No steps generated.</Text>
+                        </SectionMessage>
+                      )}
+                    </Stack>
+                  </>
+                )}
               </Stack>
             )}
           </Stack>
