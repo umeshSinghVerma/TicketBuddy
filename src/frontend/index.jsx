@@ -25,6 +25,7 @@ import ForgeReconciler, {
   HelperMessage,
   xcss,
   Code,
+  Tooltip,
 } from '@forge/react';
 import { invoke, rovo } from '@forge/bridge';
 import { useProductContext } from '@forge/react';
@@ -294,14 +295,18 @@ const defaultTab2 = {
 };
 
 // ---------------------------------------------------------------------------
-// xcss style for empty-state card (module-level, not inline)
+// Persistent Tab 1 card — the SAME dashed-border box across every state
+// (idle → loading → result) so the panel never collapses or jumps.
+// Border-only base: NO padding and NO minHeight here, so each state controls
+// its own sizing. (Box has no `style` prop in @forge/react 12.6.1 — flex
+// centering via style is silently ignored, so idle/loading centering is done
+// with symmetric paddingBlock + Stack/Inline alignInline="center" instead.)
 // ---------------------------------------------------------------------------
-const emptyStateCardStyles = xcss({
+const tab1CardBaseStyles = xcss({
   borderColor: 'color.border',
   borderStyle: 'dashed',
   borderWidth: 'border.width',
   borderRadius: 'radius.xlarge',
-  padding: 'space.400',
   width: '100%',
   boxSizing: 'border-box',
   alignSelf: 'stretch',
@@ -328,6 +333,32 @@ const dropzoneStyles = xcss({
   width: '100%',
   alignSelf: 'stretch',
 });
+
+// ---------------------------------------------------------------------------
+// Attached-file chip width cap (Tab 2)
+// Long filenames must never widen the dropzone column. `overflow: hidden` +
+// `maxWidth` ARE valid in Box xcss (BoxProps validator), but whiteSpace /
+// textOverflow / flexShrink are NOT — so the visible truncation is done by
+// truncateFileName() + Text maxLines={1} below, and this just hard-caps the row.
+// ---------------------------------------------------------------------------
+const fileChipMaxWidthStyles = xcss({
+  maxWidth: '220px',
+  minWidth: 0,
+  overflow: 'hidden',
+});
+
+// Trim a long filename to one short line while preserving the file extension
+// (e.g. "15-Minute Engineering Meeting Transcript – OpenXLA #51931.md" →
+// "15-Minute Engineering …(something).md"). Full name is shown via Tooltip.
+function truncateFileName(name, maxLen = 28) {
+  const s = String(name || '');
+  if (s.length <= maxLen) return s;
+  const dot = s.lastIndexOf('.');
+  const ext = dot > 0 && s.length - dot <= 8 ? s.slice(dot) : '';
+  const base = ext ? s.slice(0, dot) : s;
+  const keep = Math.max(8, maxLen - ext.length - 1);
+  return `${base.slice(0, keep)}…${ext}`;
+}
 
 // ---------------------------------------------------------------------------
 // Main Panel
@@ -366,6 +397,9 @@ const App = () => {
   // ---- Tab 2 upload state (support multiple files per side) ----
   const [meetingFiles, setMeetingFiles] = useState([]); // array of { name, text }
   const [slackFiles, setSlackFiles] = useState([]);     // array of { name, text }
+  // Gentle "upload first" nudge that replaces the idle subtitle; clears
+  // automatically the moment a file is attached in either dropzone.
+  const [uploadHint, setUploadHint] = useState('');
 
   // ---- Load saved analysis + ticket context on mount (non-blocking) ----
   useEffect(() => {
@@ -481,12 +515,14 @@ const App = () => {
   const onMeetingChange = (files) => {
     const newFiles = toArray(files).map(f => ({ name: f.name, text: decodeFileData(f.data) }));
     if (newFiles.length === 0) return;
+    setUploadHint('');
     setMeetingFiles(prev => [...prev, ...newFiles]);
   };
 
   const onSlackChange = (files) => {
     const newFiles = toArray(files).map(f => ({ name: f.name, text: decodeFileData(f.data) }));
     if (newFiles.length === 0) return;
+    setUploadHint('');
     setSlackFiles(prev => [...prev, ...newFiles]);
   };
 
@@ -507,7 +543,8 @@ const App = () => {
       return;
     }
     if (meetingFiles.length === 0 && slackFiles.length === 0) {
-      setError((prev) => ({ ...prev, tab2: 'Upload at least one file first — a meeting transcript or a Slack conversation.' }));
+      // Quiet inline nudge inside the idle box — no error banner, no layout shift.
+      setUploadHint('Please upload a meeting transcript or Slack conversation first.');
       return;
     }
 
@@ -624,6 +661,13 @@ const App = () => {
     }
   };
 
+  // ---- Tab 2 render flags ----
+  // The top-right action cluster appears ONLY when both parts are complete and
+  // no run is in progress. tab2Analysis is merged from saved KVS state on
+  // mount, so this is also true when reopening a ticket with a stored guide.
+  const hasBothTab2Parts = !!(tab2Analysis?.tab2Part1Markdown && tab2Analysis?.tab2Part2Markdown);
+  const tab2HasOutput = !!(tab2Analysis?.tab2Part1Markdown || tab2Analysis?.tab2Part2Markdown);
+
   // ---- Render ----
   if (!issueKey) {
     return (
@@ -725,92 +769,85 @@ const App = () => {
             {/* Clean layout spacer for breathing room below tab underline */}
             <Box paddingBlock="space.050" />
 
-            {/* Show loading indicator while Part 1 is analyzing */}
-            {loadingPart1 && (
-              <Stack space="space.100" style={{ marginBlockStart: 'space.100' }} alignInline="stretch">
-                <Inline space="space.100" alignBlock="center">
-                  <Spinner size="small" />
-                  <Text size="small" color="subtle">Analyzing ticket (Part 1/2)…</Text>
-                </Inline>
-              </Stack>
-            )}
-
-            {/* Initial empty state: dashed card with Simplify ticket button */}
-            {!loadingPart1 && !loadingPart2 && !tab1Analysis?.markdown && !tab1Analysis?.part1Text && !(
-              tab1Analysis?.plainEnglishSummary ||
-              tab1Analysis?.everydayAnalogy ||
-              (tab1Analysis?.codebaseMap?.length ?? 0) > 0 ||
-              (tab1Analysis?.steps?.length ?? 0) > 0
-            ) && (
-              <Box xcss={emptyStateCardStyles}>
-                <Stack space="space.150" alignInline="center">
-                  <Inline space="space.100" alignBlock="center">
-                    {/* Subtle accent icon badge (24x24px, soft teal/blue tint with sparkle) */}
-                    <Box
-                      style={{
-                        width: 24,
-                        height: 24,
-                        borderRadius: '50%',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        backgroundColor: 'var(--ds-background-accent-blue-subtlest, #E8F4FD)',
-                      }}
-                    >
-                      <Image
-                        src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%230052CC' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polygon points='12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2'/></svg>"
-                        alt=""
-                        width={14}
-                        height={14}
-                      />
-                    </Box>
-                    <Button
-                      appearance="default"
-                      onClick={handleSimplify}
-                      isDisabled={loadingPart1}
-                    >
-                      Simplify ticket
-                    </Button>
+            {/* ONE persistent bordered card across all 3 Tab 1 states:
+                idle → loading → result. Never unmounts, so the panel never
+                collapses or jumps. Idle/loading content is centered with
+                symmetric padding + aligned primitives; the result state flows
+                top-left inside the box. */}
+            {!((tab1Analysis?.part1Text || tab1Analysis?.markdown) && (!loadingPart1 || loadingPart2)) ? (
+              /* Idle & loading share ONE identical symmetric wrapper: equal
+                 top/bottom padding centers the content without minHeight or
+                 CSS flex. Both states keep the same two-line footprint so the
+                 box stays steady when the button swaps to a spinner. */
+              <Box xcss={tab1CardBaseStyles} paddingBlock="space.500" paddingInline="space.300">
+                <Stack space="space.150" alignInline="center" alignBlock="center">
+                  <Inline space="space.100" alignBlock="center" alignInline="center">
+                    {loadingPart1 || loadingPart2 ? (
+                      <>
+                        <Spinner size="small" />
+                        <Text size="small" color="subtle">Analyzing ticket...</Text>
+                      </>
+                    ) : (
+                      <>
+                        {/* Subtle accent icon badge (24x24px, soft teal/blue tint with sparkle) */}
+                        <Box
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: '50%',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            backgroundColor: 'var(--ds-background-accent-blue-subtlest, #E8F4FD)',
+                          }}
+                        >
+                          <Image
+                            src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%230052CC' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polygon points='12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2'/></svg>"
+                            alt=""
+                            width={14}
+                            height={14}
+                          />
+                        </Box>
+                        <Button
+                          appearance="default"
+                          onClick={handleSimplify}
+                          isDisabled={loadingPart1}
+                        >
+                          Simplify ticket
+                        </Button>
+                      </>
+                    )}
                   </Inline>
+                  {/* Matching subtle second line keeps the footprint identical
+                      between idle and loading so the box never jumps on click */}
                   <Text size="small" color="subtle" align="center">
-                    Get a plain-English explanation in two fast parts.
+                    {loadingPart1 || loadingPart2
+                      ? 'This only takes a moment.'
+                      : 'Turn this ticket into a calm, jargon-free walkthrough.'}
                   </Text>
                 </Stack>
               </Box>
-            )}
+            ) : (
+              /* Result state — same dashed box, reading padding, content
+                 pinned top-left. No height cap: the explanation grows naturally. */
+              <Box xcss={tab1CardBaseStyles} padding="space.300">
+                <Inline alignBlock="start" spread="space-between">
+                  {/* Explanation content column */}
+                  <Box style={{ flex: 1, minWidth: 0 }}>
+                    {/* Combined Markdown (Part 1 + Part 2) or Part 1 only while Part 2 loads */}
+                    {renderExplanation(tab1Analysis?.markdown || tab1Analysis?.part1Text || '')}
 
-            {/* Show Part 1 immediately when available, and Part 2 when ready */}
-            {(tab1Analysis?.part1Text || tab1Analysis?.markdown) && (!loadingPart1 || loadingPart2) && (
-              <Stack space="space.150" style={{ marginBlockStart: 'space.100' }} alignInline="stretch">
-                {/* Re-analyze action button at top of results */}
-                <Stack space="space.100" alignInline="center">
-                  <Inline space="space.100" alignBlock="center">
-                    <Button
-                      appearance="secondary"
-                      onClick={handleSimplify}
-                      isDisabled={loadingPart1 || loadingPart2}
-                    >
-                      Re-analyze ticket
-                    </Button>
-                  </Inline>
-                </Stack>
+                    {/* Subtle loading line at the bottom while Part 2 generates */}
+                    {loadingPart2 && (
+                      <Inline space="space.075" alignBlock="center" style={{ paddingBlockStart: 'space.150' }}>
+                        <Spinner size="small" />
+                        <Text size="small" color="subtle">Finishing up...</Text>
+                      </Inline>
+                    )}
 
-                {/* Combined Markdown (Part 1 + Part 2) or Part 1 only while Part 2 loads */}
-                <Box padding="space.100" style={{ borderRadius: 'border.radius', backgroundColor: 'var(--ds-background-accent-gray-subtlest, #f8f9fa)' }}>
-                  {renderExplanation(tab1Analysis?.markdown || tab1Analysis?.part1Text || '')}
-                </Box>
-
-                {/* Subtle loading indicator at bottom while Part 2 generates */}
-                {loadingPart2 && (
-                  <Inline space="space.075" alignBlock="center" style={{ paddingBlockStart: 'space.050' }}>
-                    <Spinner size="small" />
-                    <Text size="small" color="subtle">Finishing explanation (Part 2/2)…</Text>
-                  </Inline>
-                )}
-
-                {/* Legacy: structured sections (for backward compatibility with full analysis) */}
-                {!tab1Analysis?.markdown && !tab1Analysis?.part1Text && (
-                  <>
+                    {/* Legacy: structured sections (for backward compatibility with full analysis) */}
+                    {!tab1Analysis?.markdown && !tab1Analysis?.part1Text && (
+                      <>
                     <Stack space="space.050">
                       <Heading size="small">What&apos;s this ticket about?</Heading>
                       <Inline space="space.050">
@@ -864,7 +901,22 @@ const App = () => {
                     </Stack>
                   </>
                 )}
-              </Stack>
+                  </Box>
+
+                  {/* Icon-only re-analyze button, pinned to the top-right corner of the card */}
+                  <Box style={{ flexShrink: 0, paddingInlineStart: 'space.150' }}>
+                    <Tooltip content="Re-analyze ticket">
+                      <Button
+                        appearance="subtle"
+                        spacing="none"
+                        iconBefore="refresh"
+                        onClick={handleSimplify}
+                        isDisabled={loadingPart1 || loadingPart2}
+                      />
+                    </Tooltip>
+                  </Box>
+                </Inline>
+              </Box>
             )}
           </Stack>
           </Box>
@@ -872,22 +924,61 @@ const App = () => {
 
         {/* ============================ TAB 2 ============================ */}
         <TabPanel id="tab2">
-          {error.tab2 && (
-            <SectionMessage appearance="error" title="Error">
-              <Text>{error.tab2}</Text>
-            </SectionMessage>
-          )}
-
+          {/* Full-width wrapper (same xcss as Tab 1) + stretch alignment —
+              without both, Stack children shrink to content width and the
+              dashed box stops at the dropzones' width instead of 100% */}
+          <Box xcss={fullWidthBoxStyles}>
           {/* Entire tab contents wrapped for breathing room below tab underline */}
-          <Stack space="space.100">
+          <Stack space="space.100" alignInline="stretch">
             {/* Clean layout spacer for breathing room below tab underline */}
             <Box paddingBlock="space.050" />
 
-            {/* Upload row: Teams logo + box on far left, Slack logo + box on far right — single horizontal line with wide gap */}
-            <Box width="100%">
-              <Inline alignBlock="start" spread="space-between" shouldWrap={false}>
-                {/* Left Group: Microsoft Teams Logo (fixed top) + Meeting transcript FilePicker + chips */}
-                <Stack space="space.050" style={{ flexShrink: 0 }}>
+            {/* Upload row: action cluster on the left slot (empty spacer when
+                hidden so the dropzones never jump), and BOTH dropzones grouped
+                together in one inner Inline pinned to the RIGHT (fixed gap,
+                locked widths) in every state */}
+            <Inline alignBlock="center" spread="space-between" space="space.300" shouldWrap={false}>
+              {/* Left slot: star + Ask Rovo block (vertically centered against
+                  the dropzone row) when both parts are done; empty Box otherwise
+                  keeps the dropzones pinned right with no horizontal jump */}
+              {hasBothTab2Parts && !loading.tab2 ? (
+                <Stack alignInline="start" space="space.050">
+                  <Inline alignBlock="center" space="space.100">
+                    {/* Same blue star icon badge as Tab 1's Simplify ticket row */}
+                    <Box
+                      style={{
+                        width: 24,
+                        height: 24,
+                        borderRadius: '50%',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: 'var(--ds-background-accent-blue-subtlest, #E8F4FD)',
+                      }}
+                    >
+                      <Image
+                        src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%230052CC' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polygon points='12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2'/></svg>"
+                        alt=""
+                        width={14}
+                        height={14}
+                      />
+                    </Box>
+                    <Button appearance="default" onClick={handleAskRovo}>
+                      Ask Rovo
+                    </Button>
+                  </Inline>
+                  <Text size="small" color="subtle">
+                    Ask follow-ups about this guide
+                  </Text>
+                </Stack>
+              ) : (
+                <Box />
+              )}
+
+              {/* Right slot: Teams + Slack dropzones always adjacent, pinned right */}
+              <Inline space="space.300" alignBlock="start">
+                {/* Teams: Microsoft Teams Logo (fixed top) + Meeting transcript FilePicker + chips */}
+                <Stack space="space.050">
                   <Inline space="space.150" alignBlock="start" shouldWrap={false}>
                     {/* Logo anchored at top with top padding to vertically center against FilePicker box */}
                     <Box
@@ -914,18 +1005,15 @@ const App = () => {
                         <Stack space="space.025">
                           {meetingFiles.map((file, idx) => (
                             <Inline key={idx} space="space.050" alignBlock="center" shouldWrap={false}>
-                              <Text
-                                size="small"
-                                color="subtle"
-                                style={{
-                                  maxWidth: '160px',
-                                  whiteSpace: 'nowrap',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                }}
-                              >
-                                {file.name}
-                              </Text>
+                              {/* Width-capped filename (truncated + native maxLines);
+                                  tooltip still reveals the full name on hover */}
+                              <Box xcss={fileChipMaxWidthStyles}>
+                                <Tooltip content={file.name}>
+                                  <Text size="small" color="subtle" maxLines={1}>
+                                    {truncateFileName(file.name)}
+                                  </Text>
+                                </Tooltip>
+                              </Box>
                               <Button
                                 appearance="subtle"
                                 spacing="compact"
@@ -942,11 +1030,8 @@ const App = () => {
                   </Inline>
                 </Stack>
 
-                {/* Spacer: wide horizontal gap between the two groups */}
-                <Box paddingInline="space.400" />
-
-                {/* Right Group: Slack Logo (fixed top) + Slack messages FilePicker + chips */}
-                <Stack space="space.050" style={{ flexShrink: 0 }}>
+                {/* Slack: Slack Logo (fixed top) + Slack messages FilePicker + chips */}
+                <Stack space="space.050">
                   <Inline space="space.150" alignBlock="start" shouldWrap={false}>
                     {/* Logo anchored at top with top padding to vertically center against FilePicker box */}
                     <Box
@@ -973,18 +1058,15 @@ const App = () => {
                         <Stack space="space.025">
                           {slackFiles.map((file, idx) => (
                             <Inline key={idx} space="space.050" alignBlock="center" shouldWrap={false}>
-                              <Text
-                                size="small"
-                                color="subtle"
-                                style={{
-                                  maxWidth: '160px',
-                                  whiteSpace: 'nowrap',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                }}
-                              >
-                                {file.name}
-                              </Text>
+                              {/* Width-capped filename (truncated + native maxLines);
+                                  tooltip still reveals the full name on hover */}
+                              <Box xcss={fileChipMaxWidthStyles}>
+                                <Tooltip content={file.name}>
+                                  <Text size="small" color="subtle" maxLines={1}>
+                                    {truncateFileName(file.name)}
+                                  </Text>
+                                </Tooltip>
+                              </Box>
                               <Button
                                 appearance="subtle"
                                 spacing="compact"
@@ -1001,48 +1083,100 @@ const App = () => {
                   </Inline>
                 </Stack>
               </Inline>
-            </Box>
+            </Inline>
 
-            {/* Action row with generous top/bottom spacing */}
-            <Box paddingBlockStart="space.200" paddingBlockEnd="space.200">
-              <Inline space="space.100">
-                <Button appearance="primary" onClick={handleAnalyzeTab2} isLoading={loading.tab2}>
-                  {loading.tab2 ? 'Analyzing…' : 'Analyze with Atlassian AI'}
-                </Button>
-              </Inline>
-            </Box>
+            {/* ONE persistent full-width dashed box across idle → loading →
+                Part 1 → complete, styled with the exact same constant Tab 1
+                uses. The Analyze button lives INSIDE this box (idle), never as
+                a separate row that could shift the layout. */}
+            {tab2HasOutput ? (
+              /* Result state: reading padding, top-left content — and the exact
+                 same top-right icon-only reload layout Tab 1 uses */
+              <Box xcss={tab1CardBaseStyles} padding="space.300">
+                <Inline alignBlock="start" spread="space-between">
+                  {/* Explanation content column */}
+                  <Box style={{ flex: 1, minWidth: 0 }}>
+                    {renderExplanation(
+                      [tab2Analysis?.tab2Part1Markdown, tab2Analysis?.tab2Part2Markdown].filter(Boolean).join('\n\n')
+                    )}
+                    {/* Bottom indicator while Part 2 generates — below the Part 1 output */}
+                    {loading.tab2 && !tab2Analysis?.tab2Part2Markdown && (
+                      <Box paddingBlockStart="space.150">
+                        <Inline space="space.100" alignBlock="center">
+                          <Spinner size="small" />
+                          <Text size="small" color="subtle">Finishing up...</Text>
+                        </Inline>
+                      </Box>
+                    )}
+                  </Box>
 
-            {/* Show live progress while the map-reduce chain runs */}
-            {loading.tab2 && (
-              <Stack space="space.100" style={{ marginBlockStart: 'space.100' }}>
-                <Inline space="space.100" alignBlock="center">
-                  <Spinner size="small" />
-                  <Text size="small" color="subtle">{tab2Status || 'Analyzing meeting transcript and Slack messages…'}</Text>
+                  {/* Icon-only re-analyze button, pinned to the top-right corner of the card */}
+                  <Box style={{ flexShrink: 0, paddingInlineStart: 'space.150' }}>
+                    <Tooltip content="Re-analyze">
+                      <Button
+                        appearance="subtle"
+                        spacing="none"
+                        iconBefore="refresh"
+                        onClick={handleAnalyzeTab2}
+                        isDisabled={loading.tab2}
+                      />
+                    </Tooltip>
+                  </Box>
                 </Inline>
-              </Stack>
-            )}
-
-            {/* The preparation guide renders as soon as Part 1 lands; Part 2
-                appends below while it finishes. Same renderer as Tab 1. */}
-            {(tab2Analysis?.tab2Part1Markdown || tab2Analysis?.tab2Part2Markdown) && (
-              <Stack space="space.300" style={{ marginBlockStart: 'space.100' }}>
-                <Box padding="space.100" style={{ borderRadius: 'border.radius', backgroundColor: 'var(--ds-background-accent-gray-subtlest, #f8f9fa)' }}>
-                  {renderExplanation(
-                    [tab2Analysis?.tab2Part1Markdown, tab2Analysis?.tab2Part2Markdown].filter(Boolean).join('\n\n')
+              </Box>
+            ) : (
+              /* Idle / initial-loading / inline-error share ONE compact box */
+              <Box xcss={tab1CardBaseStyles} paddingBlock="space.500" paddingInline="space.300">
+                <Stack space="space.150" alignInline="center" alignBlock="center">
+                  {loading.tab2 ? (
+                    /* Initial loading: spinner dead center, no button */
+                    <Inline space="space.100" alignBlock="center" alignInline="center">
+                      <Spinner size="small" />
+                      <Text size="small" color="subtle">{tab2Status || 'Reading uploaded context...'}</Text>
+                    </Inline>
+                  ) : (
+                    <>
+                      {error.tab2 && (
+                        /* Compact inline runtime error — inside the box, never a
+                           floating banner that shifts the dropzones */
+                        <Text size="small" color="color.text.accent.red" align="center">
+                          {error.tab2}
+                        </Text>
+                      )}
+                      <Inline space="space.100" alignBlock="center" alignInline="center">
+                        {/* Same blue star icon badge as Tab 1's Simplify ticket row */}
+                        <Box
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: '50%',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            backgroundColor: 'var(--ds-background-accent-blue-subtlest, #E8F4FD)',
+                          }}
+                        >
+                          <Image
+                            src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%230052CC' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polygon points='12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2'/></svg>"
+                            alt=""
+                            width={14}
+                            height={14}
+                          />
+                        </Box>
+                        <Button appearance="default" onClick={handleAnalyzeTab2}>
+                          Analyze with Atlassian AI
+                        </Button>
+                      </Inline>
+                      <Text size="small" color="subtle" align="center">
+                        {uploadHint || 'Turn your meeting and Slack notes into a clear prep guide.'}
+                      </Text>
+                    </>
                   )}
-                </Box>
-
-                <Stack space="space.075">
-                  <Button appearance="primary" onClick={handleAskRovo}>
-                    Ask TicketBuddy in Rovo
-                  </Button>
-                  <Text size="small" color="subtle">
-                    Opens Rovo Chat with all this context pre-loaded.
-                  </Text>
                 </Stack>
-              </Stack>
+              </Box>
             )}
           </Stack>
+          </Box>
         </TabPanel>
       </Tabs>
     </Box>
