@@ -1,8 +1,5 @@
 import { asUser, route } from '@forge/api';
 
-// Matches github.com/owner/repo inside any text (description, remote links, ...)
-const GITHUB_REPO_REGEX = /github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:[/?#]|$)/i;
-
 export function adfToText(adf) {
   if (!adf) return '';
   if (typeof adf === 'string') return adf;
@@ -16,10 +13,138 @@ export function adfToText(adf) {
   return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
 
-export function extractRepoUrl(text) {
-  if (!text) return null;
-  const m = String(text).match(GITHUB_REPO_REGEX);
-  return m ? `https://github.com/${m[1]}/${m[2]}` : null;
+// ---------------------------------------------------------------------------
+// GitHub repo URL detection — works on raw ADF (or a plain string), collecting
+// URLs from all three places they can live: plain text nodes, `link` marks
+// (mark.attrs.href), and card nodes (inlineCard/blockCard/embedCard, attrs.url).
+// ---------------------------------------------------------------------------
+
+// Matches a github.com/owner/repo URL anywhere inside a line; trailing
+// punctuation is cleaned separately so dots inside real repo names survive.
+const GITHUB_URL_REGEX = /https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/gi;
+const REPO_NAME_CLEANUP = (name) => name.replace(/[.,;:!?)>\]]+$/, '').replace(/\.git$/i, '');
+
+// github.com paths that are NOT repo pages
+const NON_REPO_FIRST_SEGMENTS = new Set([
+  'orgs', 'organizations', 'settings', 'account', 'features', 'topics', 'collections',
+  'events', 'sponsors', 'customer-stories', 'security', 'about', 'pricing',
+  'notifications', 'login', 'signup', 'join', 'search', 'explore', 'mobile', 'teams',
+]);
+// github.com/owner/repo/<segment> sub-pages — a URL followed by one is not the repo root
+const REPO_SUBPAGE_REGEX = /^\s*\/(issues?|pulls?|commit|commits|releases?|wiki|actions|projects|packages|discussions|advisories|graphs?|tree|blob|blame|find|new|edit|delete|settings|stargazers|forks?|watchers|labels?|milestones?|compare|tags|stars?)(\/|\?|#|\s|$)/i;
+
+// ADF block types that end a "line" (so labels like "Repo Link:" stay on the
+// same line as the URL next to them).
+const LINE_BREAK_TYPES = new Set([
+  'paragraph', 'heading', 'listItem', 'blockquote', 'codeBlock', 'rule',
+  'mediaSingle', 'media', 'hardBreak', 'tableRow',
+]);
+
+// Flatten ADF into plain-text lines. Text nodes contribute visible text;
+// link-mark hrefs and card URLs are appended right at their position so the
+// surrounding line context survives. urlSources maps each URL to where it came
+// from ('link' | 'inlineCard' | 'blockCard' | 'embedCard'); anything matched
+// straight from visible text is 'text'. Handles both ADF objects and strings.
+function adfToUrlLines(adf) {
+  const lines = [];
+  const urlSources = new Map();
+  let cur = [];
+  const flush = () => {
+    const s = cur.join('').replace(/\s+/g, ' ').trim();
+    if (s) lines.push(s);
+    cur = [];
+  };
+  const walk = (node) => {
+    if (!node) return;
+    if (node.type === 'text' && typeof node.text === 'string') {
+      cur.push(node.text);
+      const link = (Array.isArray(node.marks) ? node.marks : []).find((m) => m && m.type === 'link' && m.attrs?.href);
+      if (link) {
+        cur.push(' ', link.attrs.href);
+        urlSources.set(link.attrs.href, 'link');
+      }
+      return;
+    }
+    if (node.type === 'inlineCard' || node.type === 'blockCard' || node.type === 'embedCard') {
+      if (node.attrs?.url) {
+        cur.push(' ', node.attrs.url);
+        urlSources.set(node.attrs.url, node.type);
+      }
+      return;
+    }
+    if (LINE_BREAK_TYPES.has(node.type)) flush();
+    if (Array.isArray(node.content)) node.content.forEach(walk);
+    if (LINE_BREAK_TYPES.has(node.type)) flush();
+  };
+
+  if (typeof adf === 'string') {
+    String(adf).split(/\r?\n/).forEach((l) => {
+      const s = l.trim();
+      if (s) lines.push(s);
+    });
+  } else {
+    walk(adf);
+    flush();
+  }
+  return { lines, urlSources };
+}
+
+// Finds the best GitHub repo URL in a ticket description (ADF or string).
+// Priority: (1) a URL on a line labeled "repo link/repo/repository/github",
+// (2) a root repo URL (not followed by /issues, /pull, ...), (3) first found.
+// Returns null or { url, source, priority, candidateCount }.
+export function findRepoUrl(description) {
+  if (!description) return null;
+  const { lines, urlSources } = adfToUrlLines(description);
+  const candidates = [];
+
+  lines.forEach((line) => {
+    const labeled = /\b(repo(?:sitory)?(?:\s+link)?|github)\b\s*[:\-]/i.test(line);
+    GITHUB_URL_REGEX.lastIndex = 0;
+    let m;
+    while ((m = GITHUB_URL_REGEX.exec(line)) !== null) {
+      const rawOwner = m[1];
+      const rawRepo = m[2];
+      const owner = REPO_NAME_CLEANUP(rawOwner);
+      const repo = REPO_NAME_CLEANUP(rawRepo);
+      if (!owner || !repo) continue;
+      if (NON_REPO_FIRST_SEGMENTS.has(owner.toLowerCase())) continue;
+      const url = `https://github.com/${owner}/${repo}`;
+      const rest = line.slice(m.index + m[0].length);
+      const isSubPage = REPO_SUBPAGE_REGEX.test(rest);
+      const existing = candidates.find((c) => c.url === url);
+      if (existing) {
+        // Same repo seen again — merge the BETTER priority attributes so a
+        // labeled/root occurrence isn't lost behind an earlier sub-page link.
+        existing.labeled = existing.labeled || labeled;
+        existing.isSubPage = existing.isSubPage && isSubPage;
+        continue;
+      }
+
+      // Where did this URL physically come from?
+      let source = 'text';
+      for (const [knownUrl, src] of urlSources) {
+        if (knownUrl.includes(m[0]) || m[0].includes(knownUrl)) { source = src; break; }
+      }
+      candidates.push({ url, source, labeled, isSubPage });
+    }
+  });
+
+  if (!candidates.length) return null;
+  const labeled = candidates.find((c) => c.labeled);
+  const root = candidates.find((c) => !c.isSubPage);
+  const best = labeled || root || candidates[0];
+  return {
+    url: best.url,
+    source: best.source,
+    priority: labeled ? 'labeled-line' : root ? 'root-url' : 'first-found',
+    candidateCount: candidates.length,
+  };
+}
+
+// Back-compat wrapper: returns just the normalized URL string or null.
+export function extractRepoUrl(description) {
+  return findRepoUrl(description)?.url || null;
 }
 
 function summarizeDevStatus(dev) {
@@ -57,6 +182,9 @@ export async function getTicketContext(issueKey) {
     const fields = issue.fields || {};
     const renderedDescription = (issue.renderedFields?.description || '').replace(/<[^>]+>/g, ' ');
     const description = adfToText(fields.description) || renderedDescription;
+    // Detect repo URL from the RAW ADF (incl. link marks + card nodes), not the
+    // flattened text — cards carry attrs.url and would be lost in adfToText.
+    const repoDetection = findRepoUrl(fields.description || description);
 
     let comments = [];
     try {
@@ -85,7 +213,14 @@ export async function getTicketContext(issueKey) {
     }
     const githubLinks = (Array.isArray(remoteLinks) ? remoteLinks : []).map((l) => l?.object?.url).filter((u) => u && /github\.com/i.test(u));
 
-    const repoUrl = githubLinks[0] || extractRepoUrl(description) || null;
+    const repoUrl = githubLinks[0] || repoDetection?.url || null;
+    console.log('[getTicketContext] repo detection', {
+      issueKey,
+      candidates: repoDetection?.candidateCount ?? 0,
+      source: repoUrl === githubLinks[0] && githubLinks[0] ? 'remoteLink' : repoDetection?.source || 'none',
+      priority: repoUrl === githubLinks[0] && githubLinks[0] ? 'remoteLink' : repoDetection?.priority || 'none',
+      repoUrl,
+    });
 
     // Branches / commits / PRs synced into Jira by the GitHub integration
     let devStatus = null;

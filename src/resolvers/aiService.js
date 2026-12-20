@@ -6,13 +6,25 @@ import {
   buildPart2Prompt,
   stripMarkdownFences,
 } from '../prompts/simplifyTicket';
+import {
+  EXTRACT_SYSTEM_PROMPT,
+  PREP_PART1_SYSTEM_PROMPT,
+  PREP_PART2_SYSTEM_PROMPT,
+  buildExtractPrompt,
+  buildPrepPart1Prompt,
+  buildPrepPart2Prompt,
+} from '../prompts/preparation';
 
 // ---------------------------------------------------------------------------
-// TicketBuddy analysis: Ticket + codebase context + meeting.txt + slack.txt
-//   -> structured JSON for Tab 1 (Simplify Ticket) and Tab 2 (Preparation)
-// Primary path: Atlassian AI via @forge/llm (`chat`). If that is unavailable
-// (no license, network, parse error) we fall back to a deterministic template
-// analyzer so the demo never breaks.
+// TicketBuddy analysis service
+//   Tab 1 (Simplify Ticket): two-part Markdown split (rules 1-4, then rule 5)
+//   Tab 2 (Preparation): frontend-chained Map-Reduce over uploaded
+//     transcript/Slack text — tab2-extract (per chunk, speaker-free notes)
+//     -> tab2-part1 / tab2-part2 (flowing Markdown guide). Fast modes stay
+//     inside Forge's 25s.
+//
+// Tab 2 NO LONGER has a fake-data fallback: failed calls return a clear
+// `{ error }` so the panel shows an honest message instead of invented data.
 // ---------------------------------------------------------------------------
 
 // Opus 4.8 for Tab 1 two-part split (no temperature/top_p supported)
@@ -51,88 +63,40 @@ async function pickPart1Model() {
   }
 }
 
-const SYSTEM_PROMPT = [
-  'You are TicketBuddy, a warm assistant inside a Jira issue panel that helps new/junior developers.',
-  'Explain everything in plain, everyday English — zero corporate jargon. If you must use a technical term, define it in the same sentence.',
-  'You receive: the Jira ticket, the linked GitHub repo info, a meeting transcript and Slack messages.',
-  'Respond with STRICT JSON only — no markdown fences, no commentary — in exactly this shape:',
-  JSON.stringify({
-    tab1: {
-      plainEnglishSummary: '2-3 sentences explaining what is broken/needed in everyday words',
-      everydayAnalogy: 'a relatable real-world analogy of how the bug happens',
-      codebaseMap: [{ path: 'src/file.js', oneLiner: 'one simple sentence on what this file does' }],
-      steps: [{ stepNumber: 1, title: 'short step title', filePath: 'src/file.js', explanation: 'what to look at/change here', codeHint: 'small hint, not full code' }],
-    },
-    tab2: {
-      meetingStory: [{ who: 'Person A', whatHappened: 'what they explained', whyItMatters: 'why it matters for this ticket' }],
-      warnings: ['specific "do not touch / watch out" warnings mentioned in meeting or Slack, with the file if named'],
-      jargonDictionary: [{ term: 'technical term', simpleMeaning: 'one simple sentence meaning' }],
-    },
-  }),
-].join('\n');
+// ---------------- Tab 2 models — cached list() (once per warm container) ----
 
-const DEFAULT_MODEL = 'claude-opus-5-5';
-
-async function pickModel() {
-  try {
-    // Use the list() function to discover supported models
-    const res = await list();
-    console.debug('[aiService] available models:', res?.models?.map(m => m.model));
-    // Prefer Opus 5.5
-    const preferred = (res.models || []).find((m) =>
-      m.model === 'claude-opus-5-5'
-    );
-    if (preferred?.model) return preferred.model;
-    // Fallback to Sonnet 5.5
-    const fallback = (res.models || []).find((m) =>
-      m.model === 'claude-sonnet-5-5'
-    );
-    if (fallback?.model) return fallback.model;
-    // Fallback to Sonnet 4.5
-    const fallback2 = (res.models || []).find((m) =>
-      m.model === 'claude-sonnet-4-5-20250929' || m.model === 'claude-sonnet-4-5'
-    );
-    if (fallback2?.model) return fallback2.model;
-    // Any active sonnet/opus model
-    const activeModel = (res.models || []).find((m) => m.status === 'active' && (m.model.includes('sonnet') || m.model.includes('opus')));
-    if (activeModel?.model) return activeModel.model;
-    // Last resort
-    return DEFAULT_MODEL;
-  } catch (e) {
-    console.warn('[aiService] list() failed, using default:', e);
-    return DEFAULT_MODEL;
+let modelListPromise = null;
+function getCachedModels() {
+  if (!modelListPromise) {
+    modelListPromise = list()
+      .then((res) => res?.models || [])
+      .catch((e) => {
+        console.warn('[aiService] list() failed, falling back to default model names:', e);
+        return [];
+      });
   }
+  return modelListPromise;
 }
 
-function extractJson(text) {
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start === -1 || end <= start) throw new Error('LLM response contained no JSON object');
-  return JSON.parse(text.slice(start, end + 1));
+// Pick the first supported candidate; else any active model in the same family;
+// else the first candidate (chat() will surface a clear error if it's invalid).
+async function pickModelFrom(candidates) {
+  const models = await getCachedModels();
+  for (const name of candidates) {
+    const hit = models.find((m) => m.model === name && (!m.status || m.status === 'active'));
+    if (hit?.model) return hit.model;
+  }
+  const family = String(candidates[0]).split('-')[1]; // 'haiku' | 'sonnet'
+  const anyActive = models.find((m) => m.status === 'active' && m.model.includes(family));
+  if (anyActive?.model) return anyActive.model;
+  return candidates[0];
 }
 
-function normalizeAnalysis(raw) {
-  const tab1 = raw.tab1 || {};
-  const tab2 = raw.tab2 || {};
-  return {
-    tab1: {
-      plainEnglishSummary: tab1.plainEnglishSummary || '',
-      everydayAnalogy: tab1.everydayAnalogy || '',
-      codebaseMap: Array.isArray(tab1.codebaseMap) ? tab1.codebaseMap : [],
-      steps: Array.isArray(tab1.steps) ? tab1.steps : [],
-    },
-    tab2: {
-      meetingStory: Array.isArray(tab2.meetingStory) ? tab2.meetingStory : [],
-      warnings: Array.isArray(tab2.warnings) ? tab2.warnings : [],
-      jargonDictionary: Array.isArray(tab2.jargonDictionary) ? tab2.jargonDictionary : [],
-    },
-  };
+function joinContent(content) {
+  return (Array.isArray(content) ? content : []).map((c) => c?.text || '').join('\n');
 }
 
-// ------------------------- deterministic fallback -------------------------
-
-const WARNING_CUES = /\b(warn|warning|do not|don't|never|careful|watch out|breaks?|risky)\b/i;
-const PERSON_LINE = /^\s*([A-Z][a-zA-Z]+(?:\s[A-Z][a-zA-Z]+)?)\s*[:–-]\s*(.+)$/;
+// ------------------------- shared fallback pieces -------------------------
 
 const ANALOGIES = [
   [/\bdeploy|deployment|release|pipeline|ci\b/i, 'Think of a deployment like mailing a package: if the packing step (build) fails, the package never leaves the warehouse — the users never get the new version.'],
@@ -141,146 +105,118 @@ const ANALOGIES = [
   [/\bapi|endpoint|request|timeout/i, 'Think of an API like a waiter in a restaurant: if the kitchen (backend) is slow, the waiter (API) gives up and you get no food (no response) — a timeout.'],
 ];
 
-function templateAnalysis({ ticket, codebase, meeting, slack }) {
-  const safeTicket = ticket || {};
-  const fileMap = Array.isArray(codebase?.fileMap) ? codebase.fileMap : [];
-  const summaryText = [safeTicket?.summary, safeTicket?.description].filter(Boolean).join(' — ');
-  const firstSentences = (safeTicket?.description || '').split(/(?<=[.!?])\s+/).filter(Boolean).slice(0, 2).join(' ');
-  const analogy = (ANALOGIES.find(([re]) => re.test(summaryText + ' ' + (safeTicket?.description || ''))) || [null, 'Think of the system like a chain of dominoes: one wrong piece tips the next one, and the visible bug is usually a few steps downstream from the real cause.'])[1];
+// ------------------------- Tab 2 Map-Reduce (fast modes) -------------------------
 
-  const firstComment = (c) =>
-    String(c || '').split('\n').map((l) => l.trim()).find((l) => /^(?:\/\/|#|\/\*|<!--|--|\*)/.test(l)) || '';
-  const oneLinerOf = (f) =>
-    f.oneLiner || firstComment(f.content) || `Handles part of the ${safeTicket?.type || 'issue'} — open it first when tracing this bug.`;
-  const codebaseMap = fileMap.map((f) => ({ path: f.path, oneLiner: oneLinerOf(f) }));
-  const steps = fileMap.slice(0, 8).map((f, i) => ({
-    stepNumber: i + 1,
-    title: `Open ${String(f.path || 'file').split('/').pop()}`,
-    filePath: f.path,
-    explanation:
-      `Read this file to see how it contributes to "${safeTicket?.summary || 'this ticket'}".` +
-      (firstComment(f.content) ? ` It starts with: "${firstComment(f.content)}".` : ''),
-    codeHint: f.hint || 'Look for where the input is handled and where the output is produced.',
-  }));
-
-  const beats = [meeting, slack].filter(Boolean).flatMap((txt) =>
-    String(txt).split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 3)
-  );
-  const meetingStory = beats.slice(0, 12).map((line, i) => {
-    const m = line.match(PERSON_LINE);
-    return {
-      who: m ? m[1] : `Message ${i + 1}`,
-      whatHappened: m ? m[2] : line,
-      whyItMatters: 'Context for this ticket — mentioned in the meeting/Slack discussion.',
-    };
-  });
-  const warnings = beats.filter((l) => WARNING_CUES.test(l)).map((l) => {
-    const m = l.match(PERSON_LINE);
-    return `${m ? m[1] + ' said: ' : ''}${m ? m[2] : l}`;
-  }).slice(0, 10);
-
-  const JARGON = [
-    ['deploy', 'putting the new version of the app live for users'],
-    ['session', 'the logged-in state the server remembers about you between page loads'],
-    ['token', 'a small secret code proving who you are'],
-    ['endpoint', 'a specific address on a server that answers a specific kind of request'],
-    ['API', 'a waiter between two programs — you ask, it brings back data'],
-    ['timeout', 'giving up on a request after waiting too long'],
-    ['merge conflict', 'two people changed the same line of code — a human must pick which version stays'],
-    ['rollback', 'undoing a release and going back to the previous working version'],
-    ['PR', 'pull request — asking the team to review your code changes before merging'],
-    ['CI/CD', 'the automated pipeline that builds and releases code when you push'],
-    ['cache', 'a quick-lookup copy of data so the app does not have to recompute it every time'],
-    ['regression', 'a fix that accidentally broke something that used to work'],
-  ];
-  const text = `${meeting || ''}\n${slack || ''}`;
-  const jargonDictionary = JARGON.filter(([term]) => new RegExp(`\\b${term}\\b`, 'i').test(text)).map(([term, simpleMeaning]) => ({ term: term[0].toUpperCase() + term.slice(1), simpleMeaning }));
-
-  return {
-    tab1: {
-      plainEnglishSummary: firstSentences || `The ticket "${safeTicket?.summary || 'this issue'}" needs attention. Read the description in Jira for the details.`,
-      everydayAnalogy: analogy,
-      codebaseMap,
-      steps: steps.length ? steps : [{ stepNumber: 1, title: 'Read the ticket description', filePath: '(Jira ticket)', explanation: 'The ticket description lists what is broken and what "done" looks like.', codeHint: 'Start with the acceptance criteria.' }],
-    },
-    tab2: {
-      meetingStory,
-      warnings: warnings.length ? warnings : ['No explicit warnings were found in the meeting or Slack text.'],
-      jargonDictionary,
-    },
-  };
+function tab2Error(stage, e) {
+  console.error(`[aiService] ${stage} failed:`, e);
+  return { error: `Tab 2 ${stage} failed: ${e?.message || String(e)}` };
 }
 
-// --------------------------------- main ------------------------------------
+// Shared diagnostics for Tab 2 calls. @forge/llm v1.1.1 typings: request has
+// NO `thinking` option (cannot disable extended thinking) and the response's
+// `usage` is an optional field; content parts are text-only in the types, so
+// any block types beyond 'text' are surfaced here for visibility.
+function logLlmDiagnostics(stage, { model, elapsedMs, res }) {
+  const choice = res?.choices?.[0];
+  const finishReason = choice?.finish_reason || choice?.stop_reason || 'n/a';
+  const content = choice?.message?.content;
+  const blocks = Array.isArray(content) ? content : [];
+  const blockTypes = blocks.length
+    ? blocks.map((b) => b?.type || 'unknown').join('+')
+    : `single:${typeof content}`;
+  const rawChars = joinContent(content).length;
+  const u = res?.usage;
+  const usage = u
+    ? `in=${u.input_tokens ?? '?'} out=${u.output_tokens ?? '?'} total=${u.total_tokens ?? '?'}`
+    : 'not-reported';
+  console.log(`[${stage}] model=${model} finish=${finishReason} elapsed_ms=${elapsedMs} rawChars=${rawChars} blocks=[${blockTypes}] usage=${usage}`);
+  return { finishReason, text: joinContent(content) };
+}
 
-export async function analyzeContext({ ticket, codebase, meeting, slack }) {
+// Stage 1 — compact notes for ONE chunk (Haiku, max_completion_tokens 2500 —
+// raised because extended thinking cannot be disabled in @forge/llm and may
+// consume part of the completion budget)
+export async function extractChunkNotes({ ticketSummary, sourceLabel, chunkText }) {
+  const started = Date.now();
   try {
-    const model = await pickModel();
-    const fileMap = Array.isArray(codebase?.fileMap) ? codebase.fileMap : [];
-    const userContent = [
-      `JIRA TICKET (${ticket?.issueKey || 'unknown'}):`,
-      `Summary: ${ticket?.summary || ''}`,
-      `Type: ${ticket?.type || ''} | Status: ${ticket?.status || ''}`,
-      `Description: ${(ticket?.description || '').slice(0, 3000)}`,
-      Array.isArray(ticket?.comments) && ticket.comments.length ? `Comments: ${ticket.comments.map((c) => `${c.author}: ${c.body}`).join(' | ').slice(0, 2000)}` : '',
-      '',
-      `LINKED GITHUB REPO: ${codebase?.repo?.url || ticket?.repoUrl || 'none linked'}`,
-      codebase?.github?.ok
-        ? `Repo: ${codebase.github.totalFiles} files total on branch "${codebase.github.defaultBranch}"; showing the ${fileMap.length} most relevant below.`
-        : '',
-      codebase?.ticketDevStatus?.repositories?.length
-        ? `Dev info synced by Atlassian from GitHub: ${JSON.stringify(codebase.ticketDevStatus.repositories).slice(0, 2000)}`
-        : '',
-      fileMap.length
-        ? `KEY SOURCE FILES (path + first ~1200 chars of each):\n${fileMap.map((f) => `--- ${f.path} ---\n${String(f.content || f.oneLiner || '(content unavailable)').slice(0, 1200)}`).join('\n')}`
-        : '(no file map available — rely on the ticket text and dev info)',
-      codebase?.githubError ? `GitHub read note: ${codebase.githubError}` : '',
-      codebase?.graphError ? `Teamwork Graph note: ${codebase.graphError}` : '',
-      '',
-      `MEETING TRANSCRIPT:\n${String(meeting || '').slice(0, 6000) || '(none uploaded)'}`,
-      '',
-      `SLACK MESSAGES:\n${String(slack || '').slice(0, 6000) || '(none uploaded)'}`,
-    ].join('\n');
-
-    try {
-      const res = await chat({
-        model,
-        temperature: 0.3,
-        max_completion_tokens: 2500,
-        messages: [
-          { role: 'system', content: [{ type: 'text', text: SYSTEM_PROMPT }] },
-          { role: 'user', content: [{ type: 'text', text: userContent }] },
-        ],
-      });
-      const content = res?.choices?.[0]?.message?.content;
-      const text = (Array.isArray(content) ? content : []).map((c) => c?.text || '').join('\n');
-      return { source: 'atlassian-ai', model, analysis: normalizeAnalysis(extractJson(text)) };
-    } catch (e) {
-    console.error('[aiService] chat caught, using fallback:', e);
-    const fallback = {
-      source: 'fallback',
-      fallbackReason: String(e),
-      analysis: templateAnalysis({ ticket, codebase, meeting, slack }),
-    };
-    console.debug('[aiService] fallback analysis shape:', {
-      source: fallback.source,
-      tab1Keys: Object.keys(fallback.analysis.tab1 || {}),
-      tab2Keys: Object.keys(fallback.analysis.tab2 || {}),
-      codebaseMapIsArray: Array.isArray(fallback.analysis.tab1?.codebaseMap),
-      stepsIsArray: Array.isArray(fallback.analysis.tab1?.steps),
-      meetingStoryIsArray: Array.isArray(fallback.analysis.tab2?.meetingStory),
-      warningsIsArray: Array.isArray(fallback.analysis.tab2?.warnings),
-      jargonIsArray: Array.isArray(fallback.analysis.tab2?.jargonDictionary),
+    const model = await pickModelFrom(['claude-haiku-5-5', 'claude-haiku-4-5-20251001']);
+    const res = await chat({
+      model,
+      max_completion_tokens: 2500,
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: EXTRACT_SYSTEM_PROMPT }] },
+        { role: 'user', content: [{ type: 'text', text: buildExtractPrompt({ summary: ticketSummary, chunkLabel: sourceLabel, chunkText }) }] },
+      ],
     });
-    return fallback;
-  }
+    const elapsedMs = Date.now() - started;
+    const { text: raw } = logLlmDiagnostics('tab2-extract', { model, elapsedMs, res });
+    const text = raw.trim();
+    if (!text) return { error: 'Tab 2 extraction returned empty notes — please try again.' };
+    return { notes: text, model, elapsedMs };
   } catch (e) {
-    // Last-resort: always return a well-formed analysis so the frontend never crashes
-    return {
-      source: 'fallback',
-      fallbackReason: `outer error: ${e.message || String(e)}`,
-      analysis: templateAnalysis({ ticket, codebase, meeting, slack }),
-    };
+    return tab2Error('extraction', e);
+  }
+}
+
+// Stage 2a — Part 1 of the preparation guide: rules 1-4, flowing Markdown
+// (Sonnet 4.6 — faster wall-clock than sonnet-5-5 within Forge's 25s,
+// max_completion_tokens 3000). No temperature/top_p (SDK passes them through
+// but the models here ignore/penalize nondeterminism for structured Markdown).
+export async function analyzeTab2Part1({ ticketSummary, ticketDescription, extractedNotes }) {
+  const started = Date.now();
+  if (!String(extractedNotes || '').trim()) {
+    return { error: 'Tab 2 Part 1 has no extracted notes to build from.' };
+  }
+  try {
+    const model = await pickModelFrom(['claude-sonnet-4-6']);
+    const res = await chat({
+      model,
+      max_completion_tokens: 3000,
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: PREP_PART1_SYSTEM_PROMPT }] },
+        { role: 'user', content: [{ type: 'text', text: buildPrepPart1Prompt({ summary: ticketSummary, description: ticketDescription, extractedNotes }) }] },
+      ],
+    });
+    const elapsedMs = Date.now() - started;
+    const { finishReason, text } = logLlmDiagnostics('tab2-part1', { model, elapsedMs, res });
+    if (finishReason !== 'end_turn' && finishReason !== 'stop') {
+      console.warn(`[tab2-part1] finish_reason=${finishReason} (likely truncated) — raw tail:`, text.slice(-150));
+    }
+    const markdown = stripMarkdownFences(text).trim();
+    if (!markdown) return { error: 'Tab 2 Part 1 returned empty text — please try again.' };
+    return { source: 'atlassian-ai', model, elapsedMs, finishReason, text: markdown, analysis: { tab2Part1Markdown: markdown } };
+  } catch (e) {
+    return tab2Error('tab2 part 1', e);
+  }
+}
+
+// Stage 2b — Part 2 of the preparation guide: rule 5 only, continuing
+// seamlessly from Part 1 (Sonnet 4.6, max_completion_tokens 2800).
+export async function analyzeTab2Part2({ ticketSummary, ticketDescription, extractedNotes, part1Text }) {
+  const started = Date.now();
+  if (!String(extractedNotes || '').trim() || !String(part1Text || '').trim()) {
+    return { error: 'Tab 2 Part 2 needs both the extracted notes and Part 1 text.' };
+  }
+  try {
+    const model = await pickModelFrom(['claude-sonnet-4-6']);
+    const res = await chat({
+      model,
+      max_completion_tokens: 2800,
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: PREP_PART2_SYSTEM_PROMPT }] },
+        { role: 'user', content: [{ type: 'text', text: buildPrepPart2Prompt({ summary: ticketSummary, description: ticketDescription, extractedNotes, part1Text }) }] },
+      ],
+    });
+    const elapsedMs = Date.now() - started;
+    const { finishReason, text } = logLlmDiagnostics('tab2-part2', { model, elapsedMs, res });
+    if (finishReason !== 'end_turn' && finishReason !== 'stop') {
+      console.warn(`[tab2-part2] finish_reason=${finishReason} (likely truncated) — raw tail:`, text.slice(-150));
+    }
+    const markdown = stripMarkdownFences(text).trim();
+    if (!markdown) return { error: 'Tab 2 Part 2 returned empty text — please try again.' };
+    return { source: 'atlassian-ai', model, elapsedMs, finishReason, text: markdown, analysis: { tab2Part2Markdown: markdown } };
+  } catch (e) {
+    return tab2Error('tab2 part 2', e);
   }
 }
 

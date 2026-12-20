@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, Component } from 'react';
+import React, { useState, useEffect, useRef, Component } from 'react';
 import ForgeReconciler, {
   Tabs,
   TabList,
@@ -24,10 +24,12 @@ import ForgeReconciler, {
   Icon,
   HelperMessage,
   xcss,
+  Code,
 } from '@forge/react';
 import { invoke, rovo } from '@forge/bridge';
 import { useProductContext } from '@forge/react';
 import { parseExplanationBlocks, parseInlineSegments } from './markdownParser';
+import { chunkConversationText } from './textChunker';
 
 // ---------------------------------------------------------------------------
 // Error Boundary: catches any render error and shows a friendly message
@@ -88,7 +90,6 @@ const safeMap = (arr, fn) => toArray(arr).map(fn);
 // We use 'medium' as base body since it's Forge's default paragraph size.
 const BODY_TEXT_SIZE = 'medium';
 const BODY_LINE_HEIGHT = 1.6;
-const CODE_TEXT_SIZE = 'small'; // inline code slightly smaller than body
 
 // ---------------------------------------------------------------------------
 // Render parsed explanation blocks using Forge UI Kit primitives only
@@ -111,21 +112,11 @@ function renderExplanation(markdown) {
         case 'italic':
           return <Text as="span" size={BODY_TEXT_SIZE} style={{ fontStyle: 'italic' }} key={key}>{seg.content}</Text>;
         case 'code':
-          return (
-            <Text
-              as="span"
-              size={CODE_TEXT_SIZE}
-              key={key}
-              style={{
-                fontFamily: 'monospace',
-                backgroundColor: 'var(--ds-background-accent-gray-subtlest, #f0f0f0)',
-                padding: '1px 4px',
-                borderRadius: '3px',
-              }}
-            >
-              {seg.content}
-            </Text>
-          );
+          // UI Kit <Code> — the platform's inline code treatment: body-sized
+          // monospace on a subtle pill, stays strictly inline (no line break,
+          // no size mismatch with surrounding text). Works inside paragraphs,
+          // bullets and numbered lists via the shared inline renderer.
+          return <Code key={key}>{seg.content}</Code>;
         default:
           return <Text as="span" size={BODY_TEXT_SIZE} key={key}>{seg.content}</Text>;
       }
@@ -286,21 +277,6 @@ function decodeFileData(data) {
   }
 }
 
-function formatJargon(dict) {
-  return safeMap(dict, (d) => ({
-    term: d?.term || d?.Term || '',
-    meaning: d?.simpleMeaning || d?.Meaning || '',
-  }));
-}
-
-function formatMeetingStory(story) {
-  return safeMap(story, (m) => ({
-    who: m?.who || 'Unknown',
-    whatHappened: m?.whatHappened || '',
-    whyItMatters: m?.whyItMatters || '',
-  }));
-}
-
 // ---------------------------------------------------------------------------
 // Safe defaults for analysis state
 // ---------------------------------------------------------------------------
@@ -313,9 +289,8 @@ const defaultTab1 = {
   part1Text: '',
 };
 const defaultTab2 = {
-  meetingStory: [],
-  warnings: [],
-  jargonDictionary: [],
+  tab2Part1Markdown: '',
+  tab2Part2Markdown: '',
 };
 
 // ---------------------------------------------------------------------------
@@ -367,6 +342,9 @@ const App = () => {
 
   // ---- Shared state ----
   const [repoUrl, setRepoUrl] = useState('');
+  // Tracks manual edits so the auto-detected repoUrl never overwrites what the
+  // user typed during this session.
+  const repoEditedRef = useRef(false);
   const [tab1Analysis, setTab1Analysis] = useState({
     plainEnglishSummary: '',
     everydayAnalogy: '',
@@ -375,10 +353,11 @@ const App = () => {
     markdown: '', // new: raw Markdown from tab1-only fast path
   });
   const [tab2Analysis, setTab2Analysis] = useState({
-    meetingStory: [],
-    warnings: [],
-    jargonDictionary: [],
+    tab2Part1Markdown: '',
+    tab2Part2Markdown: '',
   });
+  const [tab2Status, setTab2Status] = useState(''); // live progress line for the Tab 2 chain
+  const [ticketMeta, setTicketMeta] = useState({ summary: '', description: '' }); // reused across Tab 2 calls
   const [loading, setLoading] = useState({ tab1: false, tab2: false });
   const [error, setError] = useState({ tab1: '', tab2: '' });
   const [initError, setInitError] = useState('');
@@ -387,10 +366,6 @@ const App = () => {
   // ---- Tab 2 upload state (support multiple files per side) ----
   const [meetingFiles, setMeetingFiles] = useState([]); // array of { name, text }
   const [slackFiles, setSlackFiles] = useState([]);     // array of { name, text }
-
-  // Derived combined text for analysis
-  const meetingText = meetingFiles.map(f => f.text).join('\n\n---\n\n');
-  const slackText = slackFiles.map(f => f.text).join('\n\n---\n\n');
 
   // ---- Load saved analysis + ticket context on mount (non-blocking) ----
   useEffect(() => {
@@ -415,7 +390,8 @@ const App = () => {
         const loadedMarkdown = analysisRes?.analysis?.tab1Markdown || '';
         setTab1Analysis({ ...defaultTab1, ...loadedTab1, markdown: loadedMarkdown });
         setTab2Analysis({ ...defaultTab2, ...(analysisRes?.analysis?.tab2 || {}) });
-        if (ticketRes?.repoUrl) setRepoUrl(ticketRes.repoUrl);
+        setTicketMeta({ summary: ticketRes?.summary || '', description: ticketRes?.description || '' });
+        if (ticketRes?.repoUrl && !repoEditedRef.current) setRepoUrl(ticketRes.repoUrl);
       } catch (e) {
         if (!cancelled) {
           console.error('[TicketBuddy] init error:', e);
@@ -430,61 +406,6 @@ const App = () => {
     })();
     return () => { cancelled = true; };
   }, [issueKey]);
-
-  // ---- Common: run analyze with given payload ----
-  const runAnalyze = useCallback(
-    async (payload, tab) => {
-      if (!issueKey) {
-        setError({ ...error, [tab]: 'No issue context available.' });
-        return;
-      }
-      setLoading({ ...loading, [tab]: true });
-      setError({ ...error, [tab]: '' });
-      try {
-        const res = await invoke('analyze', { issueKey, ...payload });
-        console.debug('[TicketBuddy] analyze response FULL:', JSON.stringify(res, null, 2));
-        console.debug('[TicketBuddy] analyze response keys:', res ? Object.keys(res) : 'null');
-        console.debug('[TicketBuddy] analysis keys:', res?.analysis ? Object.keys(res.analysis) : 'null');
-        if (res?.source === 'fallback') {
-          console.warn('TicketBuddy: using fallback analysis', res.fallbackReason);
-        }
-        // Handle both error responses and successful responses
-        if (res?.error) {
-          setError({ ...error, [tab]: `Analysis error: ${res.error}` });
-          return;
-        }
-        // DEFENSIVE: normalize all array fields so nothing is ever undefined
-        const rawTab1 = res?.analysis?.tab1 || {};
-        const rawTab2 = res?.analysis?.tab2 || {};
-        const tab1Markdown = res?.analysis?.tab1Markdown || '';
-        const safeTab1 = {
-          plainEnglishSummary: rawTab1.plainEnglishSummary || '',
-          everydayAnalogy: rawTab1.everydayAnalogy || '',
-          codebaseMap: toArray(rawTab1.codebaseMap),
-          steps: toArray(rawTab1.steps),
-          markdown: tab1Markdown,
-        };
-        const safeTab2 = {
-          meetingStory: toArray(rawTab2.meetingStory),
-          warnings: toArray(rawTab2.warnings),
-          jargonDictionary: toArray(rawTab2.jargonDictionary),
-        };
-        if (tab === 'tab1') {
-          setTab1Analysis(safeTab1);
-          setTab2Analysis(safeTab2); // also save tab2 output
-        } else {
-          setTab2Analysis(safeTab2);
-          setTab1Analysis(safeTab1); // also save tab1 output
-        }
-      } catch (e) {
-        console.error('[TicketBuddy] analyze invoke failed:', e);
-        setError({ ...error, [tab]: `Analysis failed: ${e}` });
-      } finally {
-        setLoading({ ...loading, [tab]: false });
-      }
-    },
-    [issueKey, loading, error]
-  );
 
   // ---- Tab 1: Simplify Ticket (two-part split) ----
   const [loadingPart1, setLoadingPart1] = useState(false);
@@ -577,54 +498,122 @@ const App = () => {
     setSlackFiles(prev => prev.filter((_, i) => i !== index));
   };
 
-  const loadBookReadsSample = async () => {
-    // Import sample data dynamically to avoid bundling in prod if unused
-    try {
-      const { bookReadsSample } = await import('../sampleData/bookReadsSample.js');
-      setRepoUrl(bookReadsSample.repoUrl);
-      setMeetingFiles([{ name: 'meeting-transcript.txt (sample)', text: bookReadsSample.meetingTranscript }]);
-      setSlackFiles([{ name: 'slack-messages.txt (sample)', text: bookReadsSample.slackMessages }]);
-      // Auto-run analyze so 1-click demo works
-      await runAnalyze(
-        {
-          repoUrl: bookReadsSample.repoUrl,
-          meeting: bookReadsSample.meetingTranscript,
-          slack: bookReadsSample.slackMessages,
-          fileMap: bookReadsSample.fileMap,
-        },
-        'tab2'
-      );
-    } catch (e) {
-      setError({ ...error, tab2: `Failed to load sample: ${e}` });
-    }
-  };
-
-  const handleAnalyzeTab2 = () => {
-    if (!repoUrl.trim()) {
-      setError({ ...error, tab2: 'Please enter or detect the GitHub repo URL first.' });
+  // Map-Reduce chain: chunk uploads -> tab2-extract per chunk (live status)
+  // -> tab2-part1 (render immediately) -> tab2-part2 (append). Every step is a
+  // fast, separate function call, so nothing runs near Forge's 25s timeout.
+  const handleAnalyzeTab2 = async () => {
+    if (!issueKey) {
+      setError((prev) => ({ ...prev, tab2: 'No issue context available.' }));
       return;
     }
-    runAnalyze({ repoUrl, meeting: meetingText, slack: slackText }, 'tab2');
+    if (meetingFiles.length === 0 && slackFiles.length === 0) {
+      setError((prev) => ({ ...prev, tab2: 'Upload at least one file first — a meeting transcript or a Slack conversation.' }));
+      return;
+    }
+
+    setLoading((prev) => ({ ...prev, tab2: true }));
+    setError((prev) => ({ ...prev, tab2: '' }));
+    setTab2Analysis({ ...defaultTab2 }); // clear stale output so old results never mix in
+
+    try {
+      // 1) Chunk every uploaded file on clean line boundaries
+      const buildJobs = (files, kind) =>
+        files.flatMap((f) =>
+          chunkConversationText(f.text, {
+            sourceLabel: files.length > 1 ? `${kind} — ${f.name.replace(/\.[^.]+$/, '')}` : kind,
+          })
+        );
+      const jobs = [
+        ...buildJobs(meetingFiles, 'Meeting Transcript'),
+        ...buildJobs(slackFiles, 'Slack Conversation'),
+      ];
+
+      // 2) Extract notes per chunk in concurrent batches of 2 (order preserved
+      //    via positional writes), with a live progress status line
+      const noteSections = new Array(jobs.length).fill('');
+      const EXTRACT_BATCH_SIZE = 2;
+      for (let start = 0; start < jobs.length; start += EXTRACT_BATCH_SIZE) {
+        const batch = jobs.slice(start, start + EXTRACT_BATCH_SIZE);
+        setTab2Status(`Reading uploaded context (${start}/${jobs.length} done)...`);
+        const batchResults = await Promise.all(
+          batch.map((job) =>
+            invoke('analyze', {
+              issueKey,
+              mode: 'tab2-extract',
+              chunkText: job.text,
+              sourceLabel: job.label,
+              ticketSummary: ticketMeta.summary,
+            })
+          )
+        );
+        for (let bi = 0; bi < batch.length; bi++) {
+          const res = batchResults[bi];
+          if (res?.error) throw new Error(res.error);
+          noteSections[start + bi] = `--- ${batch[bi].label} ---\n${res?.notes || ''}`;
+        }
+      }
+      const combinedNotes = noteSections.join('\n\n');
+
+      // 3) Preparation guide Part 1 (rules 1-4) — render immediately on return
+      setTab2Status('Writing your preparation guide (Part 1/2)...');
+      const part1Res = await invoke('analyze', {
+        issueKey,
+        mode: 'tab2-part1',
+        extractedNotes: combinedNotes,
+        ticketSummary: ticketMeta.summary,
+        ticketDescription: ticketMeta.description,
+      });
+      if (part1Res?.error) throw new Error(part1Res.error);
+      const part1Markdown = part1Res?.analysis?.tab2Part1Markdown || '';
+      if (!part1Markdown.trim()) throw new Error('Part 1 returned empty text — please try again.');
+      setTab2Analysis((prev) => ({ ...prev, tab2Part1Markdown: part1Markdown }));
+
+      // 4) Part 2 (rule 5) — continues seamlessly from Part 1, then appended
+      setTab2Status('Finishing your preparation guide (Part 2/2)...');
+      const part2Res = await invoke('analyze', {
+        issueKey,
+        mode: 'tab2-part2',
+        extractedNotes: combinedNotes,
+        part1Text: part1Markdown,
+        ticketSummary: ticketMeta.summary,
+        ticketDescription: ticketMeta.description,
+      });
+      if (part2Res?.error) throw new Error(part2Res.error);
+      const part2Markdown = part2Res?.analysis?.tab2Part2Markdown || '';
+      setTab2Analysis((prev) => ({ ...prev, tab2Part2Markdown: part2Markdown }));
+
+      // 5) Persist the combined guide via the separate lightweight save
+      //    (neither LLM call pays the ~2s KVS latency). A save failure must
+      //    not discard the already-rendered guide, so failures only warn.
+      try {
+        await invoke('tab2-save', {
+          issueKey,
+          tab2Part1Markdown: part1Markdown,
+          tab2Part2Markdown: part2Markdown,
+          model: part2Res?.model || '',
+        });
+      } catch (e) {
+        console.warn('[TicketBuddy] tab2-save failed (guide still shown):', e);
+      }
+    } catch (e) {
+      console.error('[TicketBuddy] tab2 chain failed:', e);
+      setError((prev) => ({ ...prev, tab2: `Analysis failed: ${e?.message || e}` }));
+    } finally {
+      setTab2Status('');
+      setLoading((prev) => ({ ...prev, tab2: false }));
+    }
   };
 
   const handleAskRovo = async () => {
-    if (!tab2Analysis?.meetingStory?.length && !tab2Analysis?.warnings?.length) {
+    const prepText = [tab2Analysis?.tab2Part1Markdown, tab2Analysis?.tab2Part2Markdown]
+      .filter(Boolean)
+      .join('\n\n');
+    if (!prepText.trim()) {
       alert('Nothing loaded yet — run "Analyze with Atlassian AI" first.');
       return;
     }
     try {
-      // Build a concise prompt from Tab 2 context for Rovo
-      const parts = [];
-      if (tab2Analysis?.meetingStory?.length) {
-        parts.push('Meeting summary:\n' + safeMap(tab2Analysis.meetingStory, (m) => `${m?.who}: ${m?.whatHappened}`).join('\n'));
-      }
-      if (tab2Analysis?.warnings?.length) {
-        parts.push('⚠️ Warnings:\n' + safeMap(tab2Analysis.warnings, (w) => w).join('\n'));
-      }
-      if (tab2Analysis?.jargonDictionary?.length) {
-        parts.push('Jargon:\n' + safeMap(tab2Analysis.jargonDictionary, (j) => `${j?.term}: ${j?.simpleMeaning}`).join('\n'));
-      }
-      const prompt = `I'm working on ticket ${issueKey || 'this issue'}. ${parts.join('\n\n')} What should I do next?`;
+      const prompt = `I'm working on ticket ${issueKey || 'this issue'}. Here is my preparation guide so far:\n\n${prepText}\n\nWhat should I do next?`;
       await rovo.open({
         agentName: 'TicketBuddy',
         agentKey: 'ticket-buddy-agent',
@@ -694,7 +683,7 @@ const App = () => {
           label="GitHub repository"
           placeholder="https://github.com/owner/repo — auto-detected from ticket links"
           value={repoUrl}
-          onChange={(e) => setRepoUrl(e.target.value)}
+          onChange={(e) => { repoEditedRef.current = true; setRepoUrl(e.target.value); }}
           isRequired
           elemBeforeInput={
             <Inline space="space.100" alignBlock="center">
@@ -1020,82 +1009,28 @@ const App = () => {
                 <Button appearance="primary" onClick={handleAnalyzeTab2} isLoading={loading.tab2}>
                   {loading.tab2 ? 'Analyzing…' : 'Analyze with Atlassian AI'}
                 </Button>
-                <Button onClick={loadBookReadsSample} isLoading={loading.tab2}>
-                  Load BookReads sample
-                </Button>
               </Inline>
             </Box>
 
-            {/* Show loading indicator while analyzing */}
+            {/* Show live progress while the map-reduce chain runs */}
             {loading.tab2 && (
               <Stack space="space.100" style={{ marginBlockStart: 'space.100' }}>
                 <Inline space="space.100" alignBlock="center">
                   <Spinner size="small" />
-                  <Text size="small" color="subtle">Analyzing meeting transcript and Slack messages…</Text>
+                  <Text size="small" color="subtle">{tab2Status || 'Analyzing meeting transcript and Slack messages…'}</Text>
                 </Inline>
               </Stack>
             )}
 
-            {/* Show generated content only after analysis completes (has data) and not loading */}
-            {(
-              (tab2Analysis?.meetingStory?.length ?? 0) > 0 ||
-              (tab2Analysis?.warnings?.length ?? 0) > 0 ||
-              (tab2Analysis?.jargonDictionary?.length ?? 0) > 0
-            ) && !loading.tab2 && (
+            {/* The preparation guide renders as soon as Part 1 lands; Part 2
+                appends below while it finishes. Same renderer as Tab 1. */}
+            {(tab2Analysis?.tab2Part1Markdown || tab2Analysis?.tab2Part2Markdown) && (
               <Stack space="space.300" style={{ marginBlockStart: 'space.100' }}>
-                <Stack space="space.050">
-                  <Heading size="small">Meeting story</Heading>
-                  {(tab2Analysis?.meetingStory?.length ?? 0) > 0 ? (
-                    <Stack space="space.050">
-                      {safeMap(tab2Analysis.meetingStory, (m, i) => (
-                        <Box key={i} padding="space.050" style={{ borderLeft: '2px solid var(--ds-border-focused, #0052cc)' }}>
-                          <Text weight="bold">{m?.who || 'Unknown'}</Text>
-                          <Text size="small">{m?.whatHappened || ''}</Text>
-                          <Text size="small" color="subtle">{m?.whyItMatters || ''}</Text>
-                        </Box>
-                      ))}
-                    </Stack>
-                  ) : (
-                    <SectionMessage appearance="info">
-                      <Text>No meeting story extracted.</Text>
-                    </SectionMessage>
+                <Box padding="space.100" style={{ borderRadius: 'border.radius', backgroundColor: 'var(--ds-background-accent-gray-subtlest, #f8f9fa)' }}>
+                  {renderExplanation(
+                    [tab2Analysis?.tab2Part1Markdown, tab2Analysis?.tab2Part2Markdown].filter(Boolean).join('\n\n')
                   )}
-                </Stack>
-
-                <Stack space="space.050">
-                  <Heading size="small">⚠️ Warnings — Do not touch / Watch out</Heading>
-                  {(tab2Analysis?.warnings?.length ?? 0) > 0 ? (
-                    <Stack space="space.050">
-                      {safeMap(tab2Analysis.warnings, (w, i) => (
-                        <SectionMessage key={i} appearance="warning">
-                          <Text>{w}</Text>
-                        </SectionMessage>
-                      ))}
-                    </Stack>
-                  ) : (
-                    <SectionMessage appearance="info">
-                      <Text>No warnings generated.</Text>
-                    </SectionMessage>
-                  )}
-                </Stack>
-
-                <Stack space="space.050">
-                  <Heading size="small">Jargon dictionary</Heading>
-                  {(tab2Analysis?.jargonDictionary?.length ?? 0) > 0 ? (
-                    <Stack space="space.050">
-                      {safeMap(formatJargon(tab2Analysis.jargonDictionary), (j, i) => (
-                        <Inline key={i} space="space.050">
-                          <Text weight="bold">{j?.term || ''}</Text>
-                          <Text size="small" color="subtle">{j?.meaning || ''}</Text>
-                        </Inline>
-                      ))}
-                    </Stack>
-                  ) : (
-                    <SectionMessage appearance="info">
-                      <Text>No jargon terms detected in the uploaded text.</Text>
-                    </SectionMessage>
-                  )}
-                </Stack>
+                </Box>
 
                 <Stack space="space.075">
                   <Button appearance="primary" onClick={handleAskRovo}>
