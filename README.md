@@ -27,17 +27,24 @@ understand unfamiliar bugs before they ever have to hesitate and ask a senior te
 
 ## 📖 Table of Contents
 
-- [The Problem](#-the-problem)
-- [The Solution](#-the-solution)
-- [Feature Tour](#-feature-tour)
-- [Architecture](#-architecture)
-- [How the AI Works](#-how-the-ai-works)
-- [Tech Stack](#-tech-stack)
-- [Project Structure](#-project-structure)
-- [Getting Started](#-getting-started)
-- [Roadmap](#-roadmap)
-- [Contributing](#-contributing)
-- [License](#-license)
+- [TicketBuddy](#ticketbuddy)
+  - [📖 Table of Contents](#-table-of-contents)
+  - [🩹 The Problem](#-the-problem)
+  - [✨ The Solution](#-the-solution)
+  - [🎥 Feature Tour](#-feature-tour)
+    - [1 · Simplify Ticket](#1--simplify-ticket)
+    - [2 · Preparation](#2--preparation)
+  - [🏗️ Architecture](#️-architecture)
+    - [Request lifecycle (Tab 2, the interesting one)](#request-lifecycle-tab-2-the-interesting-one)
+  - [🤖 How the AI Works](#-how-the-ai-works)
+  - [🧰 Tech Stack](#-tech-stack)
+  - [📁 Project Structure](#-project-structure)
+  - [🚀 Getting Started](#-getting-started)
+    - [Prerequisites](#prerequisites)
+    - [Run it](#run-it)
+  - [🗺️ Roadmap](#️-roadmap)
+  - [🤝 Contributing](#-contributing)
+  - [📄 License](#-license)
 
 ---
 
