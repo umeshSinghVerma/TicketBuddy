@@ -1,7 +1,3 @@
-<div align="center">
-
-<img src="src/resources/logo.png" alt="TicketBuddy logo" width="88" />
-
 # TicketBuddy
 
 **Turn scary Jira tickets into calm, jargon-free walkthroughs — powered by the Feynman Technique, right inside the issue panel.**
@@ -12,8 +8,6 @@ An Atlassian Forge app for [Codegeist 2026](https://codegeist2026.devpost.com/) 
 [![UI Kit](https://img.shields.io/badge/UI%20Kit-@forge%2Freact-172B4D?style=for-the-badge&logo=data&logoColor=white)](https://developer.atlassian.com/platform/forge/ui-kit/)
 [![Atlassian AI](https://img.shields.io/badge/AI-@forge%2Fllm-FF8B00?style=for-the-badge&logo=anthropic&logoColor=white)](https://developer.atlassian.com/platform/forge/)
 [![Codegeist](https://img.shields.io/badge/Codegeist-2026-6554C0?style=for-the-badge)](https://codegeist2026.devpost.com/)
-
-</div>
 
 ---
 
@@ -27,7 +21,7 @@ An Atlassian Forge app for [Codegeist 2026](https://codegeist2026.devpost.com/) 
     - [1 · Simplify Ticket](#1--simplify-ticket)
     - [2 · Preparation](#2--preparation)
     - [3 · Ask Rovo](#3--ask-rovo)
-  - [🏗️ Architecture](#️-architecture)
+  - [🧱 Architecture](#-architecture)
     - [Request lifecycle (Tab 2)](#request-lifecycle-tab-2)
   - [🤖 How the AI Works](#-how-the-ai-works)
   - [🧰 Tech Stack](#-tech-stack)
@@ -35,7 +29,6 @@ An Atlassian Forge app for [Codegeist 2026](https://codegeist2026.devpost.com/) 
   - [🚀 Getting Started](#-getting-started)
     - [Install the Live App](#install-the-live-app)
     - [Local Development](#local-development)
-  - [🗺️ Roadmap](#️-roadmap)
   - [🔒 Privacy](#-privacy)
   - [🤝 Contributing](#-contributing)
   - [📄 License](#-license)
@@ -87,53 +80,17 @@ No copy-pasting. No switching tabs. No "sorry to bother you."
 
 One persistent panel: idle → analyzing → done. The button, spinner, and generated walkthrough all live in the same dashed card so the layout never jumps.
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-
-**🗣️ Ticket in plain English**
-Feynman-style rewrite of the issue with relatable explanations and zero unexplained jargon — broken into two calm, readable parts.
-
-**🕵️ Auto repo detection**
-GitHub URLs are pulled automatically from remote links and the ticket's Atlassian Document Format (ADF) body — labeled `Repo Link:` lines win, while inline/card links and root GitHub URLs are detected too without overwriting manual edits.
-
-    </td>
-    <td width="50%" valign="top">
-
-**🗺️ Code-aware grounding**
-Maps the issue description to the relevant repository context so new developers immediately know where the ticket belongs.
-
-**🧭 Clear starting point**
-Walks through what the system normally does, what broke, and why the fix matters — saved per issue with one-click regeneration.
-
-    </td>
-  </tr>
-</table>
+- **🗣️ Ticket in plain English:** Feynman-style rewrite of the issue with relatable explanations and zero unexplained jargon — broken into two calm, readable parts.
+- **🕵️ Auto repo detection:** GitHub URLs are pulled automatically from remote links and the ticket's Atlassian Document Format (ADF) body — labeled `Repo Link:` lines win, while inline/card links and root GitHub URLs are detected too without overwriting manual edits.
+- **🗺️ Code-aware grounding:** Maps the issue description to the relevant repository context so new developers immediately know where the ticket belongs.
+- **🧭 Clear starting point:** Walks through what the system normally does, what broke, and why the fix matters — saved per issue with one-click regeneration.
 
 ### 2 · Preparation
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-
-**📂 Two dropzones, side by side**
-Upload Teams meeting transcripts and Slack conversation exports (`.txt` or `.md`) — multiple files per side, with long filenames truncating cleanly and showing the full name on hover.
-
-**🧩 Map-reduce distillation**
-Uploads are split cleanly along line boundaries, distilled into compact notes in parallel chunks, and synthesized into one guide — so even long transcripts fit comfortably inside every LLM call.
-
-    </td>
-    <td width="50%" valign="top">
-
-**📝 A warm two-part guide**
-Part 1 explains what's *really* being asked and the history behind it; Part 2 lays out the action plan. Critical warnings, commit/PR references, and `(suggested by Name)` credits are preserved.
-
-**💾 Persists per issue**
-Guides are saved in `@forge/kvs` keyed by issue key — reopen the ticket tomorrow and it's still there, with one-click **Reload** and **Ask Rovo** actions once generation completes.
-
-    </td>
-  </tr>
-</table>
+- **📂 Two dropzones, side by side:** Upload Teams meeting transcripts and Slack conversation exports (`.txt` or `.md`) — multiple files per side, with long filenames truncating cleanly and showing the full name on hover.
+- **🧩 Map-reduce distillation:** Uploads are split cleanly along line boundaries, distilled into compact notes in parallel chunks, and synthesized into one guide — so even long transcripts fit comfortably inside every LLM call.
+- **📝 A warm two-part guide:** Part 1 explains what's *really* being asked and the history behind it; Part 2 lays out the action plan. Critical warnings, commit/PR references, and `(suggested by Name)` credits are preserved.
+- **💾 Persists per issue:** Guides are saved in `@forge/kvs` keyed by issue key — reopen the ticket tomorrow and it's still there, with one-click **Reload** and **Ask Rovo** actions once generation completes.
 
 ### 3 · Ask Rovo
 
@@ -141,7 +98,7 @@ Clicking **Ask Rovo** hands off your simplified ticket explanation along with al
 
 ---
 
-## 🏗️ Architecture
+## 🧱 Architecture
 
 Everything runs natively on Atlassian Forge: the panel is `@forge/react` UI Kit, backend orchestration runs inside serverless Node resolvers, and no external API keys are required from users.
 
@@ -160,6 +117,7 @@ flowchart LR
         PROMPTS["prompts/<br/>simplifyTicket.js · preparation.js<br/>+ Feynman skill files"]
     end
 
+    JAPI["☁️ Jira Cloud REST API"]
     EXT1["🐙 GitHub<br/>Repo Context"]
     EXT2["🤖 Atlassian AI<br/>@forge/llm"]
     ROVO["✨ Rovo<br/>Connected to GitHub"]
@@ -167,7 +125,7 @@ flowchart LR
 
     Panel -- "invoke()" --> API
     API --> JIRA & GH & AI & STORE
-    JIRA -- "Jira REST" --> Jira
+    JIRA -- "REST" --> JAPI
     GH --> EXT1
     AI --> EXT2
     AI --> PROMPTS
@@ -204,7 +162,7 @@ sequenceDiagram
     RV-->>U: Next steps with GitHub code references
 ```
 
-**The key trick:** every stage runs in its own fast resolver call. No single call crowds Forge's 25-second timeout, KVS writes happen strictly outside LLM calls, and Part 1 paints on screen while Part 2 finishes underneath.
+**The key trick:** every stage runs in its own fast resolver call. No single call approaches Forge's 25-second timeout, KVS writes happen strictly outside LLM calls, and Part 1 paints on screen while Part 2 finishes underneath.
 
 ---
 
@@ -212,7 +170,7 @@ sequenceDiagram
 
 | Stage | Model | Job | Guardrails |
 |---|---|---|---|
-| `tab1-part1` / `tab1-part2` | Claude (Opus) | Ticket → Feynman-style plain-English walkthrough in two parts | Tight token caps, deterministic template fallback |
+| `tab1-part1` / `tab1-part2` | Claude (Opus, with active-model fallback) | Ticket → Feynman-style plain-English walkthrough in two parts | Tight token caps, deterministic template fallback |
 | `tab2-extract` | Claude (Haiku) | Distill each transcript chunk → ≤8 compact bullets (~800 chars) | `(suggested by Name)` tags, paths, and commit IDs preserved |
 | `tab2-part1` | Claude (Sonnet 4.6) | Rules 1–4: what's really being asked, history, people, warnings | `max_completion_tokens: 3000`, bullet deduplication |
 | `tab2-part2` | Claude (Sonnet 4.6) | Rule 5: the action plan, continuing Part 1's thread | `max_completion_tokens: 2800`, sees Part 1 verbatim |
@@ -282,12 +240,14 @@ After installing, open **any Jira issue** → **Apps** → **TicketBuddy**.
 ### Local Development
 
 **Prerequisites**
-- Node.js 18+
+- Node.js 22+ (matching the `nodejs22.x` Forge runtime)
 - Forge CLI: `npm install -g @forge/cli`
 - An Atlassian developer site with Forge enabled
 
 ```bash
-# 1 · Install dependencies
+# 1 · Clone the repository and install dependencies
+git clone [https://github.com/umeshSinghVerma/TicketBuddy.git](https://github.com/umeshSinghVerma/TicketBuddy.git)
+cd TicketBuddy
 npm install
 
 # 2 · Log in and link your site
@@ -302,19 +262,6 @@ forge tunnel
 ```
 
 > 💡 **Tip:** The repo URL is auto-detected from remote links or a `Repo Link: https://github.com/owner/repo` line in the ticket description — or you can enter it manually in the GitHub repository field.
-
----
-
-## 🗺️ Roadmap
-
-- [x] Tab 1 — Simplify Ticket (two-part Feynman-style AI walkthrough)
-- [x] Tab 2 — Preparation (map-reduce guide over transcript + Slack uploads)
-- [x] GitHub repo auto-detection from ticket remote links and ADF descriptions
-- [x] Per-issue persistence in `@forge/kvs` with one-click reload
-- [x] Ask Rovo integration handing off explanation, transcripts, and Slack context to Rovo + GitHub
-- [x] Production deployment & public Jira installation sharing link for Codegeist 2026
-- [ ] **One-click Jira subtasks** — turn checklist steps directly into bite-sized subtasks from the panel
-- [ ] **Expanded Teamwork Graph & IDE workflows** — surface broader cross-tool context and expose TicketBuddy actions inside external IDEs via MCP
 
 ---
 
@@ -336,16 +283,10 @@ Contributions, ideas, and issues are welcome:
 
 ## 📄 License
 
-Built for **Codegeist 2026**. License details to be added with the final release.
+Copyright © 2026 Umesh Singh Verma. Built for **Codegeist 2026**.
 
 ---
-
-<div align="center">
-
-<img src="src/resources/logo.png" alt="TicketBuddy" width="32" />
 
 **TicketBuddy** — because no one should have to pretend they understand a ticket.
 
 [⬆ Back to top](#ticketbuddy)
-
-</div>
